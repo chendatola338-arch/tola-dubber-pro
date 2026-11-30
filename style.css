@@ -290,3 +290,231 @@
   box-shadow: 0 8px 25px rgba(0, 0, 0, 0.35);
   object-fit: contain;
 }
+
+/* ============================================================
+   NISAY AI Gateway Routing Hub Visualizer
+   ============================================================ */
+.busy.on {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 12px !important;
+  padding: 16px 14px 18px !important;
+}
+
+.busy.on .bm {
+  text-align: center;
+  width: 100%;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.busy.on .stage-tag {
+  justify-content: center;
+}
+
+.busy.exporting .route-stage {
+  display: none !important;
+}
+
+.route-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 680 / 400;
+  margin: 0 auto;
+  user-select: none;
+  overflow: hidden;
+}
+
+.rm-blobs {
+  position: absolute;
+  inset: -10% -5%;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.rm-blob {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(40px);
+  will-change: transform;
+  opacity: 0.45;
+}
+
+.rm-blob-a {
+  background: rgba(80, 135, 255, 0.7);
+  width: 50%;
+  height: 65%;
+  top: -5%;
+  left: 25%;
+  animation: 16s ease-in-out infinite alternate rmBlobA;
+}
+
+.rm-blob-b {
+  background: rgba(130, 178, 255, 0.55);
+  width: 38%;
+  height: 55%;
+  top: 35%;
+  left: 5%;
+  animation: 19s ease-in-out infinite alternate rmBlobB;
+}
+
+.rm-blob-c {
+  background: rgba(120, 140, 255, 0.5);
+  width: 40%;
+  height: 60%;
+  top: 20%;
+  right: 2%;
+  animation: 22s ease-in-out infinite alternate rmBlobC;
+}
+
+@keyframes rmBlobA {
+  to { transform: translate(7%, 10%) scale(1.1); }
+}
+
+@keyframes rmBlobB {
+  to { transform: translate(12%, -9%) scale(0.92); }
+}
+
+@keyframes rmBlobC {
+  to { transform: translate(-10%, 8%) scale(1.08); }
+}
+
+.route-stage svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  z-index: 1;
+}
+
+.rm-wire {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.22);
+  stroke-width: 1.2px;
+}
+
+.route-cell {
+  fill: url(#rm-cell);
+  stroke: rgba(255, 255, 255, 0.15);
+  stroke-width: 1.2px;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.4));
+}
+
+.route-cell-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  fill: #e4e7ff;
+  font-size: 8.5px;
+}
+
+.route-chip {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(22, 28, 48, 0.85);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 2;
+  box-sizing: border-box;
+  padding: 0 clamp(4px, 1.2vw, 8px);
+  gap: clamp(3px, 1vw, 6px);
+  animation: 5.5s ease-in-out infinite routeChip;
+  animation-delay: var(--chip-delay, 0s);
+}
+
+.route-chip img {
+  flex-shrink: 0;
+  width: clamp(10px, 2.4vw, 14px);
+  height: clamp(10px, 2.4vw, 14px);
+  object-fit: contain;
+}
+
+.route-chip-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #e2e8f0;
+  font-size: clamp(7px, 1.7vw, 9.5px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes routeChip {
+  0%, 70%, 100% {
+    border-color: rgba(255, 255, 255, 0.15);
+  }
+  18%, 34% {
+    border-color: rgba(59, 130, 246, 0.7);
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.3);
+  }
+}
+
+.route-pill {
+  opacity: 0;
+  animation: 7.5s ease-in-out infinite routePill;
+}
+
+@keyframes routePill {
+  0%, 100% { opacity: 0; }
+  10%, 42% { opacity: 1; }
+  54% { opacity: 0; }
+}
+
+.route-pill-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  font-size: 8.5px;
+  fill: #22c55e;
+}
+
+.route-pill-text-warn {
+  fill: #f97316;
+}
+
+.rm-pill-ok {
+  fill: rgba(34, 197, 94, 0.15);
+  stroke: rgba(34, 197, 94, 0.5);
+}
+
+.rm-pill-warn {
+  fill: rgba(249, 115, 22, 0.15);
+  stroke: rgba(249, 115, 22, 0.5);
+}
+
+.rm-pill-ghost {
+  fill: rgba(255, 255, 255, 0.08);
+  stroke: rgba(255, 255, 255, 0.2);
+}
+
+.rm-packet {
+  opacity: 0;
+  offset-rotate: 0deg;
+  animation: 3.2s linear infinite rmPacket;
+}
+
+@keyframes rmPacket {
+  0% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  88% {
+    offset-distance: 100%;
+    opacity: 1;
+  }
+  100% {
+    offset-distance: 100%;
+    opacity: 0;
+  }
+}
