@@ -2130,6 +2130,9 @@ async function listenNisay(resumed) {
     { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true }
   ];
 
+  let lastServerErr = '';
+  let serverErrorCount = 0;
+
   async function transcribeOneChunk(chunkFile) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       const ep = endpoints[(attempt - 1) % endpoints.length];
@@ -2165,12 +2168,28 @@ async function listenNisay(resumed) {
           return [];
         }
         if (resp.status === 403) throw new Error('NISAY 403 Forbidden: API key expired or invalid.');
-        if (!resp.ok) {
+        if (resp.status === 503 || resp.status === 502 || resp.status === 500) {
+          const errData = await resp.json().catch(() => ({}));
+          const errMsg = errData.error?.message || ('Server ' + resp.status + ' Unavailable');
+          lastServerErr = errMsg;
+          if (errData.error?.retry_after_seconds) {
+            lastServerErr += ' (Cooldown ' + errData.error.retry_after_seconds + 's)';
+          }
+          blog('⚠ NISAY Transcribe server error (' + resp.status + '): ' + lastServerErr + '. Attempt ' + attempt + '/3...', 'w');
           if (attempt < 3) {
-            await sleep(1000 * attempt);
+            await sleep(2000 * attempt);
             continue;
           }
-          return [];
+          return null; // Return null to indicate server error, NOT empty speech!
+        }
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => '');
+          lastServerErr = 'HTTP ' + resp.status + ': ' + errText.slice(0, 100);
+          if (attempt < 3) {
+            await sleep(1500 * attempt);
+            continue;
+          }
+          return null;
         }
 
         const data = await resp.json();
@@ -2181,10 +2200,11 @@ async function listenNisay(resumed) {
         return segs;
       } catch (err) {
         clearTimeout(timeoutId);
-        if (attempt < 3) await sleep(1200 * attempt);
+        lastServerErr = err.message || String(err);
+        if (attempt < 3) await sleep(1500 * attempt);
       }
     }
-    return [];
+    return null;
   }
 
   const allCues = [];
@@ -2211,12 +2231,15 @@ async function listenNisay(resumed) {
         log(`Transcribing part ${k + 1}/${totalChunks} (${startMin} - ${endMin})…`);
 
         const rawSegments = await transcribeOneChunk(chunkFile);
-        chunkResults[k] = rawSegments || [];
+        chunkResults[k] = rawSegments;
         chunksDone++;
 
         const pct = 22 + Math.round((chunksDone / totalChunks) * 23);
         setProgress(pct, `Transcribing parts (${chunksDone}/${totalChunks} done)...`, 'NISAY Transcribing');
-        if (rawSegments && rawSegments.length) {
+        if (rawSegments === null) {
+          serverErrorCount++;
+          blog(`⚠ Part ${k + 1}/${totalChunks} (${startMin} - ${endMin}): Server Unavailable (${lastServerErr || '503'})`, 'w');
+        } else if (rawSegments.length) {
           blog(`✓ Part ${k + 1}/${totalChunks} (${startMin} - ${endMin}): detected ${rawSegments.length} speech cues`, 'k');
         } else {
           blog(`✓ Part ${k + 1}/${totalChunks} (${startMin} - ${endMin}): no dialogue (BGM / music / silence)`, 'w');
@@ -2264,24 +2287,35 @@ async function listenNisay(resumed) {
   } else {
     // Single file fallback
     const rawSegments = await transcribeOneChunk(curFile);
-    rawSegments.forEach(seg => {
-      const sSec = typeof seg.start === 'number' ? seg.start : parseFloat(seg.start) || 0;
-      const eSec = typeof seg.end === 'number' ? seg.end : parseFloat(seg.end) || (sSec + 2.2);
-      const text = String(seg.text || '').trim();
-      if (!text) return;
-      allCues.push({
-        t: Math.max(0, sSec),
-        s: Math.max(0, sSec),
-        e: Math.max(sSec + 0.4, eSec),
-        text: text,
-        km: '',
-        speaker: 'S0 (♂ តួប្រុស)',
-        g: 'm'
+    if (rawSegments === null) {
+      serverErrorCount++;
+    } else {
+      rawSegments.forEach(seg => {
+        const sSec = typeof seg.start === 'number' ? seg.start : parseFloat(seg.start) || 0;
+        const eSec = typeof seg.end === 'number' ? seg.end : parseFloat(seg.end) || (sSec + 2.2);
+        const text = String(seg.text || '').trim();
+        if (!text) return;
+        allCues.push({
+          t: Math.max(0, sSec),
+          s: Math.max(0, sSec),
+          e: Math.max(sSec + 0.4, eSec),
+          text: text,
+          km: '',
+          speaker: 'S0 (♂ តួប្រុស)',
+          g: 'm'
+        });
       });
-    });
+    }
   }
 
   if (!allCues.length) {
+    if (serverErrorCount > 0) {
+      if (typeof keyList === 'function' && keyList().length) {
+        blog('⚠ ម៉ាស៊ីន NISAY Transcribe កំពុងជាប់រវល់ (503 Service Unavailable)។ កំពុងប្ដូរទៅប្រើ Gemini Transcribe ដោយស្វ័យប្រវត្តិ...', 'w');
+        return await listen(resumed);
+      }
+      throw new Error('ម៉ាស៊ីន NISAY Transcribe កំពុងរវល់ ឬធ្វើបច្ចុប្បន្នភាព (503 Server Unavailable): ' + (lastServerErr || 'Upstream provider cooldown') + '។ សូមរង់ចាំប្រហែល ១ ទៅ ២ នាទី រួចសាកល្បងម្ដងទៀត ឬបញ្ចូល Gemini API Key ក្នុងផ្ទាំង Providers ដើម្បីដំណើរការជំនួសបានភ្លាមៗ។');
+    }
     if (typeof keyList === 'function' && keyList().length) {
       blog('⚠ NISAY មិនឃើញសំឡេងនិយាយ។ កំពុងប្ដូរទៅប្រើ Gemini Transcribe ដោយស្វ័យប្រវត្តិ...', 'w');
       return await listen(resumed);
