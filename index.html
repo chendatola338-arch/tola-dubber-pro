@@ -15,7 +15,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@500;600;700&amp;family=Noto+Sans+Khmer:wght@400;600;700&amp;display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=nisay_hub_v1" />
+  <link rel="stylesheet" href="style.css?v=neon_saas_v2" />
 </head>
 
 <body>
@@ -28,16 +28,17 @@
   <div class="wrap">
     <header class="top">
       <div class="brand">
-        <div class="logo">
-          T
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="2" y="2" width="32" height="32" rx="9" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/>
+            <path d="M13 11.2C13 10.35 13.94 9.84 14.65 10.3L24.85 16.95C25.5 17.37 25.5 18.33 24.85 18.75L14.65 25.4C13.94 25.86 13 25.35 13 24.5V11.2Z" fill="#FFFFFF"/>
+            <path d="M9.5 14.5V21.5" stroke="#00E5FF" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M27.5 15V21" stroke="#00E5FF" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+          </svg>
         </div>
-        <div>
-          <h1>
-            TOLA Dubber PRO
-          </h1>
-          <p>
-            AI video dubbing · free-tier friendly · runs in your browser
-          </p>
+        <div class="brand-text">
+          <h1>TOLA Dubber PRO</h1>
+          <p>AI video dubbing · free-tier friendly · runs in your browser</p>
         </div>
       </div>
       <div class="acts">
@@ -45,50 +46,153 @@
           <span>👑</span> <b id="vipBtnText">VIP Plan</b>
         </button>
         <button id="adminResetVipBtn" class="vip-admin-btn" type="button" title="Admin Only: Reset VIP to test payment" style="display:none;padding:0 10px;font-size:12px;font-weight:700;border-radius:10px;background:rgba(239,68,68,0.15);border:1px solid #ef4444;color:#f87171;cursor:pointer;align-items:center;gap:4px;height:34px;">
-          <span>🔄</span> Reset VIP (Admin)
+          <span>🔄</span> Reset VIP
         </button>
-        <button class="icon" id="clearCacheBtn" title="Clear saved session & cache" style="width:auto;padding:0 10px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:4px;">
-          🗑 Reset
+        <button class="hdr-reset" id="clearCacheBtn" type="button" title="Clear saved session & cache">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+            <path d="M3 3v5h5"/>
+          </svg>
+          <span>Reset</span>
         </button>
-        <button class="donate" id="donateBtn" type="button">
-          <span>❤</span>
+        <button class="donate" id="donateBtn" type="button" title="Support this project">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+          </svg>
           <b>Support me</b>
         </button>
-        <button class="icon" id="theme" title="Light / dark">
+        <button class="icon theme-btn" id="theme" type="button" title="Light / dark theme" aria-label="Toggle theme">
           ◐
         </button>
       </div>
     </header>
     <section class="hero">
-      <div class="eyebrow">
-        <i></i>
-        AI Dubbing Studio · ភាសាខ្មែរ
+      <div class="hero-top">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-spark" aria-hidden="true">✦</span>
+            <span>AI Dubbing Studio · ភាសាខ្មែរ</span>
+          </div>
+          <h2>
+            Dub any video into
+            <span class="grad">Khmer</span>
+          </h2>
+          <p>
+            Transcribe, translate and voice-over in one click — right in your browser. Your video never leaves your device.
+          </p>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="hero-glow"></div>
+          <div class="hero-waves">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <svg class="hero-mic-svg" viewBox="0 0 220 210" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="hm-purple-cyan" x1="30" y1="20" x2="190" y2="190" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#8B2BFF"/>
+                <stop offset="52%" stop-color="#00CFFF"/>
+                <stop offset="100%" stop-color="#00E5FF"/>
+              </linearGradient>
+              <linearGradient id="hm-metal" x1="80" y1="40" x2="145" y2="150" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#E2EAFF"/>
+                <stop offset="45%" stop-color="#6B7DB3"/>
+                <stop offset="100%" stop-color="#1E2749"/>
+              </linearGradient>
+              <linearGradient id="hm-cup-l" x1="42" y1="75" x2="88" y2="148" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#4C1D95"/>
+                <stop offset="50%" stop-color="#1D4ED8"/>
+                <stop offset="100%" stop-color="#0F172A"/>
+              </linearGradient>
+              <linearGradient id="hm-cup-r" x1="178" y1="75" x2="132" y2="148" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#00E5FF"/>
+                <stop offset="55%" stop-color="#2563EB"/>
+                <stop offset="100%" stop-color="#0F172A"/>
+              </linearGradient>
+              <radialGradient id="hm-ring-glow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.4"/>
+                <stop offset="55%" stop-color="#8B2BFF" stop-opacity="0.22"/>
+                <stop offset="100%" stop-color="#050817" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+            <!-- Neon base energy ring -->
+            <ellipse cx="110" cy="166" rx="84" ry="20" fill="url(#hm-ring-glow)"/>
+            <ellipse cx="110" cy="166" rx="72" ry="14" stroke="url(#hm-purple-cyan)" stroke-width="2.5" opacity="0.9"/>
+            <ellipse cx="110" cy="166" rx="54" ry="9" stroke="#00E5FF" stroke-width="1.2" opacity="0.65"/>
+
+            <!-- Headphone headband -->
+            <path d="M46 105 C46 50, 74 26, 110 26 C146 26, 174 50, 174 105" stroke="url(#hm-purple-cyan)" stroke-width="11" stroke-linecap="round"/>
+            <path d="M52 102 C52 54, 78 33, 110 33 C142 33, 168 54, 168 102" stroke="rgba(255,255,255,0.45)" stroke-width="2.2" stroke-linecap="round"/>
+
+            <!-- Microphone stand & base -->
+            <rect x="104" y="138" width="12" height="24" rx="4" fill="url(#hm-metal)"/>
+            <ellipse cx="110" cy="164" rx="28" ry="6.5" fill="#172042" stroke="url(#hm-purple-cyan)" stroke-width="1.5"/>
+
+            <!-- Microphone capsule -->
+            <rect x="85" y="54" width="50" height="86" rx="25" fill="url(#hm-metal)" stroke="url(#hm-purple-cyan)" stroke-width="2"/>
+            <!-- Grille lines -->
+            <g stroke="#080D24" stroke-width="2.4" stroke-linecap="round" opacity="0.85">
+              <line x1="93" y1="68" x2="127" y2="68"/>
+              <line x1="90" y1="76" x2="130" y2="76"/>
+              <line x1="89" y1="84" x2="131" y2="84"/>
+              <line x1="89" y1="92" x2="131" y2="92"/>
+              <line x1="90" y1="100" x2="130" y2="100"/>
+              <line x1="92" y1="108" x2="128" y2="108"/>
+            </g>
+            <!-- Mic collar & neon ring -->
+            <rect x="86" y="114" width="48" height="22" rx="10" fill="#121A3A" stroke="#00E5FF" stroke-width="1.3"/>
+            <circle cx="110" cy="125" r="4" fill="#00E5FF"/>
+
+            <!-- Left headphone earcup -->
+            <g transform="rotate(-14 60 118)">
+              <rect x="37" y="88" width="28" height="58" rx="14" fill="url(#hm-cup-l)" stroke="#8B2BFF" stroke-width="2.2"/>
+              <rect x="61" y="92" width="12" height="50" rx="6" fill="#0D142E" stroke="#00CFFF" stroke-width="1.2"/>
+              <ellipse cx="50" cy="117" rx="7" ry="16" stroke="#00E5FF" stroke-width="1.6" opacity="0.85"/>
+            </g>
+
+            <!-- Right headphone earcup -->
+            <g transform="rotate(14 160 118)">
+              <rect x="155" y="88" width="28" height="58" rx="14" fill="url(#hm-cup-r)" stroke="#00E5FF" stroke-width="2.2"/>
+              <rect x="147" y="92" width="12" height="50" rx="6" fill="#0D142E" stroke="#8B2BFF" stroke-width="1.2"/>
+              <ellipse cx="170" cy="117" rx="7" ry="16" stroke="#00E5FF" stroke-width="1.6" opacity="0.9"/>
+            </g>
+          </svg>
+        </div>
       </div>
-      <h2>
-        Dub any video into
-        <span class="grad">Khmer</span>
-      </h2>
-      <p>
-        Transcribe, translate and voice-over in one click — right in your browser. Your video never leaves your device.
-      </p>
       <div class="chips">
-        <span><b>✦</b> Free-tier friendly</span>
-        <span><b>✦</b> Natural Khmer voices</span>
-        <span><b>✦</b> 100% private</span>
-        <span><b>✦</b> Frame-accurate export</span>
+        <span><i class="chip-ico" aria-hidden="true">⚡</i><b>Free-tier friendly</b></span>
+        <span><i class="chip-ico" aria-hidden="true">🛡️</i><b>Natural Khmer voices</b></span>
+        <span><i class="chip-ico" aria-hidden="true">💎</i><b>100% private</b></span>
+        <span><i class="chip-ico" aria-hidden="true">🚀</i><b>Frame-accurate export</b></span>
       </div>
     </section>
     <div class="layout">
       <main>
-        <div class="card">
+        <div class="card main-card">
           <div class="drop" id="drop">
-            <div class="dz">
-              ⬆
+            <div class="dz" aria-hidden="true">
+              <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="up-grad" x1="6" y1="8" x2="42" y2="40" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#8B2BFF"/>
+                    <stop offset="50%" stop-color="#00CFFF"/>
+                    <stop offset="100%" stop-color="#00E5FF"/>
+                  </linearGradient>
+                </defs>
+                <path d="M16 34H12.5C8.91 34 6 31.09 6 27.5C6 24.21 8.44 21.5 11.61 21.06C12.82 15.88 17.46 12 23 12C29.63 12 35 17.37 35 24C35 24.19 34.99 24.38 34.98 24.57C38.4 25.07 41 28.01 41 31.5C41 35.37 37.87 38.5 34 38.5H31" stroke="url(#up-grad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M24 38V22" stroke="url(#up-grad)" stroke-width="3" stroke-linecap="round"/>
+                <path d="M18.5 27.5L24 22L29.5 27.5" stroke="url(#up-grad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
             </div>
-            <div>
+            <div class="drop-copy">
               <b id="dropTxt">Drop a video here or click to browse</b>
               <small>MP4, MOV, WebM · the file never leaves your device</small>
             </div>
+            <span class="drop-cta">
+              <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3h3.17a2 2 0 0 1 1.41.59l1.12 1.12a1 1 0 0 0 .71.29H15.5A2.5 2.5 0 0 1 18 7.5v7A2.5 2.5 0 0 1 15.5 17h-11A2.5 2.5 0 0 1 2 14.5v-9Z"/>
+              </svg>
+              Choose Video
+            </span>
           </div>
           <input type="file" id="file" accept="video/*" hidden="" />
           <div class="stage" id="stage" hidden="">
@@ -97,23 +201,41 @@
             <div id="cap">
             </div>
           </div>
-          <div class="ctrl" style="flex-direction:column;align-items:stretch;gap:12px;">
-            <div class="bgm-panel" style="background:rgba(255,255,255,0.03);border:1px solid var(--line);border-radius:14px;padding:12px 14px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:13px;color:var(--ink);">
-                  <input type="checkbox" id="bgmMode" checked data-save="" style="accent-color:var(--p);width:17px;height:17px;cursor:pointer;" />
-                  <span>🎵 រក្សាភ្លេងកំដររឿង (Smart BGM & Sound Effects)</span>
+          <div class="ctrl">
+            <div class="bgm-panel">
+              <div class="bgm-head">
+                <label class="bgm-toggle">
+                  <input type="checkbox" id="bgmMode" checked data-save="" />
+                  <span class="bgm-ico" aria-hidden="true">🎵</span>
+                  <span class="bgm-title">រក្សាភ្លេងកំដររឿង (Smart BGM &amp; Sound Effects)</span>
                 </label>
-                <span class="tag" style="font-size:11px;background:rgba(34,197,94,0.15);color:#4ade80;border:1px solid rgba(34,197,94,0.3);padding:2px 8px;border-radius:20px;font-weight:600;">
-                  ✓ កាត់សំឡេងតួចិនស្វ័យប្រវត្តិ
+                <span class="tag bgm-badge">
+                  ✓ កាត់សំឡេងតួចិនស្វ័យប្រវត្តិ · Auto Volume
                 </span>
               </div>
-              <label class="vol" style="margin:0;font-size:12px;color:var(--mute);display:block;">
-                កម្រិតសំឡេងភ្លេង BGM: <b id="volLabel" style="color:var(--acc);font-size:12px;margin-left:4px;">65% (BGM & Effects)</b>
-                <input type="range" id="vol" min="0" max="100" value="65" data-save="" style="margin-top:6px;width:100%;" />
-              </label>
-              <div style="font-size:11.5px;color:var(--mute);margin-top:6px;line-height:1.4;">
-                💡 ពេលតួអង្គនិយាយភាសាខ្មែរ សំឡេងតួចិននឹងត្រូវបិទស្ងាត់ (Duck 0%) ហើយពេលឈប់និយាយ ភ្លេងកំដរ និងសំឡេង Effects នឹងបន្លឺឡើងធម្មតាវិញ។
+              <div class="bgm-vol-wrap">
+                <div class="bgm-vol-label">
+                  <span>កម្រិតសំឡេងភ្លេង BGM:</span>
+                  <b id="volLabel">65% (BGM &amp; Effects)</b>
+                </div>
+                <div class="vol-slider-row">
+                  <span class="vol-spk" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+                    </svg>
+                  </span>
+                  <input type="range" id="vol" min="0" max="100" value="65" data-save="" />
+                  <span class="vol-pill" id="volPill">65%</span>
+                </div>
+              </div>
+              <div class="bgm-tips" id="bgmTipsBox">
+                <button type="button" class="bgm-tips-btn" id="bgmTipsBtn" aria-expanded="true">
+                  <span class="bgm-bulb" aria-hidden="true">💡</span>
+                  <span class="bgm-tips-text">ពេលតួអង្គនិយាយភាសាខ្មែរ សំឡេងតួចិននឹងត្រូវបិទស្ងាត់ (Duck 0%) ហើយពេលឈប់និយាយ ភ្លេងកំដរ និងសំឡេង Effects នឹងបន្លឺឡើងធម្មតាវិញ។</span>
+                  <span class="bgm-chev" aria-hidden="true">⌄</span>
+                </button>
               </div>
             </div>
             <div class="cta-split" id="goWrap">
@@ -126,11 +248,11 @@
               <div class="cta-menu" id="goMenu" hidden="">
                 <button type="button" data-mode="all" class="on">
                   <b>✨ Dub All Process</b>
-                  <small>Transcribe → Translate → Auto Piseth/Sreymom voice & play</small>
+                  <small>Transcribe → Translate → Auto Piseth/Sreymom voice &amp; play</small>
                 </button>
                 <button type="button" data-mode="translate">
                   <b>📝 Translate Only</b>
-                  <small>Transcribe & translate first so you can edit subtitles & gender before audio</small>
+                  <small>Transcribe &amp; translate first so you can edit subtitles &amp; gender before audio</small>
                 </button>
               </div>
             </div>
@@ -998,6 +1120,54 @@ Hello everyone, welcome back.">
   <div class="toast" id="toast">
   </div>
   <script src="app.js?v=ultra_fast_v53"></script>
+  <script>
+    (function () {
+      const vol = document.getElementById('vol');
+      const pill = document.getElementById('volPill');
+      const bgm = document.getElementById('bgmMode');
+      const syncVol = () => {
+        if (!vol) return;
+        const val = Math.max(0, Math.min(100, Number(vol.value) || 0));
+        vol.style.setProperty('--vol-pct', val + '%');
+        if (pill) {
+          pill.textContent = val + '%';
+          pill.classList.toggle('muted', val === 0 || (bgm && !bgm.checked));
+        }
+      };
+      if (vol) {
+        vol.addEventListener('input', syncVol);
+        vol.addEventListener('change', syncVol);
+      }
+      if (bgm) bgm.addEventListener('change', syncVol);
+      syncVol();
+      setTimeout(syncVol, 180);
+
+      const tipsBtn = document.getElementById('bgmTipsBtn');
+      const tipsBox = document.getElementById('bgmTipsBox');
+      if (tipsBtn && tipsBox) {
+        tipsBtn.addEventListener('click', () => {
+          const collapsed = tipsBox.classList.toggle('collapsed');
+          tipsBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        });
+      }
+
+      const busy = document.getElementById('busy');
+      const goWrap = document.getElementById('goWrap');
+      if (busy && goWrap && window.MutationObserver) {
+        new MutationObserver(() => {
+          goWrap.classList.toggle('is-processing', busy.classList.contains('on'));
+        }).observe(busy, { attributes: true, attributeFilter: ['class'] });
+      }
+
+      const drop = document.getElementById('drop');
+      const dropTxt = document.getElementById('dropTxt');
+      if (drop && dropTxt && window.MutationObserver) {
+        new MutationObserver(() => {
+          drop.classList.toggle('has-file', /^✓/.test(dropTxt.textContent || ''));
+        }).observe(dropTxt, { childList: true, characterData: true, subtree: true });
+      }
+    })();
+  </script>
 </body>
 
 </html>
