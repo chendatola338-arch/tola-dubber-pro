@@ -819,7 +819,7 @@ async function _0x11ba(base, text, voice, rate) {
   }
 
   for (let t = 0; t < 2; t++) {
-    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 14000);
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 12000);
     try {
       const r = await fetch(srv + '/tts', {
         method: 'POST',
@@ -837,7 +837,7 @@ async function _0x11ba(base, text, voice, rate) {
       return b;
     } catch (e) {
       err = e;
-      if (t < 1) await sleep(400);
+      if (t < 1) await sleep(250);
     } finally {
       clearTimeout(to);
     }
@@ -867,32 +867,21 @@ const base = $('eurl').value.trim().replace(/\/$/, '') || 'https://autumn-smoke-
 segs.forEach(x => { const cl = _0x1176(x.km); x.skip = !_0x1187(cl) });
 const q = segs.map((x, i) => i).filter(i => !segs[i].audio && !segs[i].skip && _0x1187(_0x1176(segs[i].km))), total = q.length, failed = []; let done = 0;
 if (q.length) {
-log('Connecting to Edge neural voice engine…');
-let up = false;
-for (let t = 0; t < 2 && !up; t++) {
-const ac = new AbortController(), to = setTimeout(() => ac.abort(), 3000);
-try { const pingR = await fetch(base + '/ping', { signal: ac.signal }); up = pingR.ok; } catch (_) { }
-finally { clearTimeout(to) }
-if (!up) await sleep(300);
-}
-if (!up) {
-blog('⚠️ Edge voice server មិនទាន់ឆ្លើយតប (សូមប្រាកដថាបាន Deploy កូដ cloudflare-worker.js លើ Cloudflare រួចរាល់)', 'w');
-}
+log('Generating Khmer voices in Turbo parallel mode…');
 }
 const gen = async i => {
 const txt = _0x1176(segs[i].km), voice = _0x14ea(segs[i]);
 await _0x141e(i, await _0x11cb(base, txt, voice, '+8%', 300));
 };
-// Smooth dual-stream pipelined generation (prevents Microsoft Edge socket rate limiting)
-const CONC = 2;
+// Turbo 3-stream pipelined generation (high speed without Edge rate limiting)
+const CONC = Math.min(3, Math.max(1, q.length));
 await Promise.all(Array.from({ length: CONC }, async (_, workerIdx) => {
-await sleep(workerIdx * 250);
+await sleep(workerIdx * 60);
 while (q.length) {
 const i = q.shift();
-await sleep(40);
 try { await gen(i) } catch (e) { failed.push(i); blog('⚠ line ' + (i + 1) + ' queued for fast retry', 'w') }
 done++;
-const remSec = Math.max(1, Math.ceil((total - done) * 0.85));
+const remSec = Math.max(1, Math.ceil((total - done) * 0.45));
 const pctV = 75 + Math.round((done / Math.max(1, total)) * 23);
 setProgress(pctV, 'Generating Khmer voice (' + done + '/' + total + ') · ~' + remSec + 's remaining...', 'Khmer Voice');
 log('Generating Khmer voice with Edge… ' + done + '/' + total + (failed.length ? ' (' + failed.length + ' queued for retry)' : ''));
@@ -2037,33 +2026,38 @@ let _cachedPcm = null;
 
 function detectPitchF0(pcm, sampleRate = 16000) {
   if (!pcm || pcm.length < 512) return 0;
-  const winSize = 512; // 32ms window
-  const hopSize = 256; // 16ms hop
+  // Analyze middle window (max ~0.55s = 8800 samples) for instant O(1) pitch detection on mobile
+  const maxSamples = 8800;
+  const startOff = pcm.length > maxSamples ? Math.floor((pcm.length - maxSamples) / 2) : 0;
+  const view = pcm.length > maxSamples ? pcm.subarray(startOff, startOff + maxSamples) : pcm;
+
+  const winSize = 400; // 25ms window
+  const hopSize = 512; // 32ms hop
   const minLag = Math.floor(sampleRate / 350); // ~45 (350 Hz max)
   const maxLag = Math.floor(sampleRate / 75);  // ~213 (75 Hz min)
   const pitches = [];
 
   let maxEnergy = 0;
-  for (let i = 0; i < pcm.length; i += hopSize) {
+  for (let i = 0; i < view.length; i += hopSize) {
     let e = 0;
-    const end = Math.min(pcm.length, i + winSize);
-    for (let j = i; j < end; j++) e += pcm[j] * pcm[j];
+    const end = Math.min(view.length, i + winSize);
+    for (let j = i; j < end; j += 2) e += view[j] * view[j];
     if (e > maxEnergy) maxEnergy = e;
   }
   const energyThresh = maxEnergy * 0.05;
 
-  for (let i = 0; i + winSize + maxLag <= pcm.length; i += hopSize) {
+  for (let i = 0; i + winSize + maxLag <= view.length; i += hopSize) {
     let e0 = 0;
-    for (let j = 0; j < winSize; j++) e0 += pcm[i + j] * pcm[i + j];
+    for (let j = 0; j < winSize; j += 2) e0 += view[i + j] * view[i + j];
     if (e0 < energyThresh || e0 < 0.0001) continue;
 
     let bestCorr = 0;
     let bestLag = 0;
-    for (let lag = minLag; lag <= maxLag; lag++) {
+    for (let lag = minLag; lag <= maxLag; lag += 2) {
       let c = 0, eLag = 0;
-      for (let j = 0; j < winSize; j++) {
-        const v1 = pcm[i + j];
-        const v2 = pcm[i + j + lag];
+      for (let j = 0; j < winSize; j += 2) {
+        const v1 = view[i + j];
+        const v2 = view[i + j + lag];
         c += v1 * v2;
         eLag += v2 * v2;
       }
@@ -2073,39 +2067,26 @@ function detectPitchF0(pcm, sampleRate = 16000) {
         bestLag = lag;
       }
     }
-    if (bestCorr > 0.65 && bestLag > 0) {
+    if (bestCorr > 0.62 && bestLag > 0) {
       pitches.push(sampleRate / bestLag);
     }
   }
 
   if (!pitches.length) return 0;
   pitches.sort((a, b) => a - b);
-  return pitches[Math.floor(pitches.length / 2)]; // Median pitch
+  return pitches[Math.floor(pitches.length / 2)];
 }
 
 async function listenNisay(resumed) {
   const nisayKey = getNisayKey();
   if (!nisayKey) throw new Error('Please enter your NISAY API Key in the Providers tab.');
 
-  setProgress(10, 'Extracting 16kHz audio for speech recognition & character pitch...', 'Extracting Audio');
+  setProgress(10, 'Extracting audio & starting Turbo speech recognition...', 'Extracting Audio');
   log('Extracting audio track from video…');
 
   let a = null;
-  const pcmList = [];
   try {
     a = await _0x1165();
-    for (let k = 0; k < a.total; k++) {
-      pcmList.push(await a.getPcm(k));
-      setProgress(10 + Math.round(((k + 1) / a.total) * 12), 'Extracting audio: ' + Math.round(((k + 1) / a.total) * 100) + '%', 'Extracting Audio');
-    }
-    const totalLen = pcmList.reduce((acc, c) => acc + c.length, 0);
-    const merged = new Float32Array(totalLen);
-    let offset = 0;
-    for (const p of pcmList) {
-      merged.set(p, offset);
-      offset += p.length;
-    }
-    _cachedPcm = merged;
   } catch (err) {
     blog('⚠ Audio extraction fallback: using original video file (' + (err.message || err) + ')', 'w');
   }
@@ -2125,9 +2106,11 @@ async function listenNisay(resumed) {
     transcribePrompt = 'ドラマの対話を正確に文字起こしし、BGMや泣き声は無視してください。';
   }
 
+  // Direct CORS-enabled endpoint FIRST for lowest latency; Cloudflare Worker proxy as instant failover
   const endpoints = [
-    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false },
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true }
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe' },
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-n3-transcriber' },
+    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'nisay-transcribe' }
   ];
 
   let lastServerErr = '';
@@ -2137,16 +2120,12 @@ async function listenNisay(resumed) {
     for (let attempt = 1; attempt <= 3; attempt++) {
       const ep = endpoints[(attempt - 1) % endpoints.length];
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 45000);
+      const timeoutId = setTimeout(() => controller.abort(), 24000);
       try {
         const form = new FormData();
         form.append('file', chunkFile, chunkFile.name || 'audio.wav');
-        form.append('model', 'nisay-transcribe');
-        if (srcLang && srcLang !== 'auto') {
-          form.append('language', srcLang);
-        } else {
-          form.append('language', 'auto');
-        }
+        form.append('model', ep.model || 'nisay-transcribe');
+        form.append('language', (srcLang && srcLang !== 'auto') ? srcLang : 'auto');
         form.append('response_format', 'verbose_json');
         form.append('prompt', transcribePrompt);
 
@@ -2164,29 +2143,25 @@ async function listenNisay(resumed) {
         clearTimeout(timeoutId);
 
         if (resp.status === 422) {
-          // No speech in this section (music/silence)
           return [];
         }
         if (resp.status === 403) throw new Error('NISAY 403 Forbidden: API key expired or invalid.');
-        if (resp.status === 503 || resp.status === 502 || resp.status === 500) {
+        if (resp.status === 429 || resp.status >= 500) {
           const errData = await resp.json().catch(() => ({}));
           const errMsg = errData.error?.message || ('Server ' + resp.status + ' Unavailable');
           lastServerErr = errMsg;
-          if (errData.error?.retry_after_seconds) {
-            lastServerErr += ' (Cooldown ' + errData.error.retry_after_seconds + 's)';
-          }
-          blog('⚠ NISAY Transcribe server error (' + resp.status + '): ' + lastServerErr + '. Attempt ' + attempt + '/3...', 'w');
+          blog('⚠ NISAY Transcribe (' + resp.status + '), fast failover ' + attempt + '/3...', 'w');
           if (attempt < 3) {
-            await sleep(2000 * attempt);
+            await sleep(450 * attempt);
             continue;
           }
-          return null; // Return null to indicate server error, NOT empty speech!
+          return null;
         }
         if (!resp.ok) {
           const errText = await resp.text().catch(() => '');
           lastServerErr = 'HTTP ' + resp.status + ': ' + errText.slice(0, 100);
           if (attempt < 3) {
-            await sleep(1500 * attempt);
+            await sleep(400 * attempt);
             continue;
           }
           return null;
@@ -2201,40 +2176,48 @@ async function listenNisay(resumed) {
       } catch (err) {
         clearTimeout(timeoutId);
         lastServerErr = err.message || String(err);
-        if (attempt < 3) await sleep(1500 * attempt);
+        if (attempt < 3) await sleep(400 * attempt);
       }
     }
     return null;
   }
 
   const allCues = [];
-  if (pcmList.length > 0 && a) {
-    const totalChunks = pcmList.length;
-    log('NISAY Transcribing entire video (' + totalChunks + ' parts of ' + a.CHs + 's) in 4 parallel streams…');
+  if (a && a.total > 0) {
+    const totalChunks = a.total;
+    const CHUNK_CONC = Math.min(6, totalChunks);
+    log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' parallel streams)…');
 
+    const pcmChunks = new Array(totalChunks);
     const chunkResults = new Array(totalChunks);
-    const chunkQueue = Array.from({ length: totalChunks }, (_, k) => k);
-    const CHUNK_CONC = Math.min(4, totalChunks);
     let chunksDone = 0;
 
-    await Promise.all(Array.from({ length: CHUNK_CONC }, async (_, workerIdx) => {
-      await sleep(workerIdx * 120);
-      while (chunkQueue.length > 0) {
-        const k = chunkQueue.shift();
-        const chunkPcm = pcmList[k];
+    // Pipelined producer-consumer: decode chunk k and immediately fire transcription without waiting for whole video!
+    let nextExtractIdx = 0;
+    const extractNext = async () => {
+      const k = nextExtractIdx++;
+      if (k >= totalChunks) return -1;
+      pcmChunks[k] = await a.getPcm(k);
+      return k;
+    };
+
+    await Promise.all(Array.from({ length: CHUNK_CONC }, async () => {
+      while (true) {
+        const k = await extractNext();
+        if (k === -1) break;
+        const chunkPcm = pcmChunks[k];
         const chunkOffsetSec = k * a.CHs;
         const wavBuf = wav(chunkPcm, 16000);
         const chunkFile = new File([wavBuf], `part_${k + 1}.wav`, { type: 'audio/wav' });
 
         const startMin = Math.floor(chunkOffsetSec / 60) + ':' + String(Math.floor(chunkOffsetSec % 60)).padStart(2, '0');
         const endMin = Math.floor((chunkOffsetSec + a.CHs) / 60) + ':' + String(Math.floor((chunkOffsetSec + a.CHs) % 60)).padStart(2, '0');
-        log(`Transcribing part ${k + 1}/${totalChunks} (${startMin} - ${endMin})…`);
 
         const rawSegments = await transcribeOneChunk(chunkFile);
         chunkResults[k] = rawSegments;
         chunksDone++;
 
-        const pct = 22 + Math.round((chunksDone / totalChunks) * 23);
+        const pct = 14 + Math.round((chunksDone / totalChunks) * 31);
         setProgress(pct, `Transcribing parts (${chunksDone}/${totalChunks} done)...`, 'NISAY Transcribing');
         if (rawSegments === null) {
           serverErrorCount++;
@@ -2246,6 +2229,17 @@ async function listenNisay(resumed) {
         }
       }
     }));
+
+    // Merge decoded PCM chunks cleanly for acoustic F0 pitch lookup
+    const totalLen = pcmChunks.reduce((acc, c) => acc + (c ? c.length : 0), 0);
+    if (totalLen > 0) {
+      const merged = new Float32Array(totalLen);
+      let offset = 0;
+      for (const p of pcmChunks) {
+        if (p) { merged.set(p, offset); offset += p.length; }
+      }
+      _cachedPcm = merged;
+    }
 
     for (let k = 0; k < totalChunks; k++) {
       const rawSegments = chunkResults[k] || [];
@@ -2478,108 +2472,149 @@ async function translateNisay() {
   const total = need.length;
   if (!total) return;
 
-  log('NISAY AI is analyzing characters & translating ' + total + ' lines...');
-  const batchSize = 12; // High-throughput 12-line batches for instant response
+  log('NISAY Turbo AI is analyzing characters & translating ' + total + ' lines...');
+  const batchSize = 18; // High-throughput 18-line batches: most short clips finish in 1 single request!
   const batches = [];
   for (let p = 0; p < total; p += batchSize) {
     batches.push(need.slice(p, p + batchSize));
   }
 
-  const CONCURRENCY = 4; // 4 parallel streams for maximum speed
+  const CONCURRENCY = 4;
   let done = 0;
 
-  const dramaDubContext = 'CHINESE DRAMA DUBBING: You are translating drama dialogue into natural spoken Khmer for video dubbing. ' +
-    'MANDATORY GENDER DETECTION: For EVERY line, you MUST determine whether the speaker is Male or Female and begin the Khmer translation with [ប្រុស] if the speaker is Male, or [ស្រី] if the speaker is Female. ' +
-    'RULES: ' +
-    '1. Identify WHO IS SPEAKING: When someone calls out to a wife/woman (老婆, 姑娘, 小姐, 夫人, 妹妹, អូន, ប្រពន្ធ) -> The speaker is MALE -> prefix [ប្រុស]! ' +
-    '2. When someone calls out to a husband/man (老公, 夫君, 少爷, 公子, 哥哥, ប្តី, បង, លោកម្ចាស់) -> The speaker is FEMALE -> prefix [ស្រី]! ' +
-    '3. Emotional cries like "我怎么活啊" (How can I live alone?) when crying over a sick wife = [ប្រុស]! ' +
-    '4. KEEP CONTINUITY: If the same character speaks 2-3 consecutive lines, KEEP THE SAME GENDER TAG! Do NOT alternate mid-sentence. ' +
-    '5. STRICT LIP-SYNC: Natural spoken Khmer. Every line MUST begin with [ប្រុស] or [ស្រី]. ' +
-    'Example: [ប្រុស] ឈប់ភ្លាម! or [ស្រី] លោកប្តី ខ្ញុំ...';
+  const fastSystemPrompt = 'You are a Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
+    'Translate EVERY line into natural spoken Khmer (NO extra spaces between Khmer words). ' +
+    'Detect speaker gender: "m" for Male, "f" for Female. ' +
+    'GENDER RULES: ' +
+    '1. Addressing a wife/woman (老婆, 姑娘, 小姐, 夫人, 妹妹, អូន, ប្រពន្ធ) -> speaker is "m". ' +
+    '2. Addressing a husband/man (老公, 夫君, 少爷, 公子, 哥哥, ប្តី, បង, លោកម្ចាស់) -> speaker is "f". ' +
+    '3. Emotional cries over a wife (我怎么活啊) -> "m". ' +
+    '4. Maintain speaker continuity across consecutive lines from the same speaker. ' +
+    'Return ONLY a valid JSON array with exact length and indices: [{"i":0,"g":"m"|"f","km":"..."}]';
+
+  const dramaDubContext = 'CHINESE DRAMA DUBBING: Translate into natural spoken Khmer. Prefix EVERY line with [ប្រុស] for male or [ស្រី] for female.';
+
+  function applyTranslatedLine(segIdx, rawKm, explicitG) {
+    if (segIdx === undefined || !segs[segIdx]) return;
+    let rawText = String(rawKm || '').trim().replace(/^(\d+|[០-៩]+)\s*[\.\:\-\)\]\s]\s*/, '').trim();
+    const { gender: tagG, cleanText } = extractAiGender(rawText);
+    const orig = segs[segIdx].text || '';
+    const finalText = cleanText || rawText;
+    const semanticGender = inferDramaGender(orig, finalText);
+    const aiG = (explicitG === 'f' || explicitG === 'm') ? explicitG : tagG;
+
+    if (aiG) {
+      segs[segIdx].g = aiG;
+      segs[segIdx]._aiGender = aiG;
+    } else if (semanticGender) {
+      segs[segIdx].g = semanticGender;
+      segs[segIdx]._aiGender = semanticGender;
+    }
+    segs[segIdx].km = finalText;
+    segs[segIdx].speaker = segs[segIdx].g === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)';
+  }
 
   async function processBatch(ids) {
     const batchTexts = ids.map(i => segs[i].text);
-    const endpoints = [
-      { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/translate?key=' + encodeURIComponent(nisayKey), useAuth: false },
-      { url: 'https://api.nisay.store/v1/translate', useAuth: true }
+    const chatPayload = ids.map((segId, idx) => ({ i: idx, t: segs[segId].text }));
+
+    // Tiered Ultra-Fast Route:
+    // 1) Direct /v1/chat/completions (gemini-4-hydrogen-translate -> gemini-4-hydrogen-low, ~3.8-7s)
+    // 2) Cloudflare Worker proxy fallback
+    // 3) Legacy /v1/translate fallback
+    const routes = [
+      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 14000 },
+      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-low', timeout: 14000 },
+      { type: 'chat', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey), useAuth: false, model: 'gemini-4-hydrogen-translate', timeout: 15000 },
+      { type: 'translate', url: 'https://api.nisay.store/v1/translate', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 18000 }
     ];
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const ep = endpoints[(attempt - 1) % endpoints.length];
+
+    for (let attempt = 1; attempt <= routes.length; attempt++) {
+      const rt = routes[attempt - 1];
       const controller = new AbortController();
-      const to = setTimeout(() => controller.abort(), 35000);
+      const to = setTimeout(() => controller.abort(), rt.timeout);
       try {
         const reqHeaders = { 'Content-Type': 'application/json' };
-        if (ep.useAuth) {
-          reqHeaders['Authorization'] = 'Bearer ' + nisayKey;
-        }
-        const resp = await fetch(ep.url, {
+        if (rt.useAuth) reqHeaders['Authorization'] = 'Bearer ' + nisayKey;
+
+        const bodyObj = rt.type === 'chat'
+          ? {
+              model: rt.model,
+              messages: [
+                { role: 'system', content: fastSystemPrompt },
+                { role: 'user', content: JSON.stringify(chatPayload) }
+              ],
+              temperature: 0.1
+            }
+          : {
+              text: batchTexts,
+              source_lang: (srcLang && srcLang !== 'auto') ? srcLang : 'auto',
+              target_lang: 'km',
+              model: rt.model,
+              category: category,
+              context: dramaDubContext
+            };
+
+        const resp = await fetch(rt.url, {
           method: 'POST',
           headers: reqHeaders,
-          body: JSON.stringify({
-            text: batchTexts,
-            source_lang: (srcLang && srcLang !== 'auto') ? srcLang : 'auto',
-            target_lang: 'km',
-            model: 'gpt-5.6-luna',
-            category: category,
-            context: dramaDubContext
-          }),
+          body: JSON.stringify(bodyObj),
           signal: controller.signal
         });
         clearTimeout(to);
 
-        if (resp.status === 429 || resp.status >= 500) {
-          blog('⚠ NISAY server busy (' + resp.status + '), retry ' + attempt + '/3...', 'w');
-          await sleep(1000 * attempt);
-          continue;
-        }
         if (resp.status === 403) throw new Error('NISAY 403 Forbidden: API key expired or invalid.');
-        if (!resp.ok) {
-          const t = await resp.text();
-          throw new Error('NISAY Translate error (' + resp.status + '): ' + t.slice(0, 100));
+        if (resp.status === 429 || resp.status >= 500 || !resp.ok) {
+          blog('⚠ NISAY ' + rt.model + ' busy (' + resp.status + '), fast switch ' + attempt + '/' + routes.length + '...', 'w');
+          await sleep(300);
+          continue;
         }
 
         const data = await resp.json();
-        const trList = data.translations || [];
-        trList.forEach((item, idx) => {
-          const segIdx = ids[idx];
-          if (segIdx !== undefined && segs[segIdx]) {
-            let rawText = String(item.text || '').trim();
-            // Clean any leading line numbers
-            rawText = rawText.replace(/^(\d+|[០-៩]+)\s*[\.\:\-\)\]\s]\s*/, '').trim();
+        let appliedCount = 0;
 
-            const { gender: aiG, cleanText } = extractAiGender(rawText);
-            const orig = segs[segIdx].text || '';
-            const semanticGender = inferDramaGender(orig, cleanText || rawText);
+        if (rt.type === 'chat') {
+          let content = String(data?.choices?.[0]?.message?.content || '').trim();
+          content = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+          const m = content.match(/\[[\s\S]*\]/);
+          if (m) content = m[0];
+          const parsed = JSON.parse(content);
+          if (!Array.isArray(parsed) || !parsed.length) throw new Error('Empty JSON array from ' + rt.model);
 
-            if (aiG) {
-              segs[segIdx].g = aiG;
-              segs[segIdx]._aiGender = aiG;
-            } else if (semanticGender) {
-              segs[segIdx].g = semanticGender;
-              segs[segIdx]._aiGender = semanticGender;
+          parsed.forEach((item, pos) => {
+            const idx = (typeof item.i === 'number' && item.i >= 0 && item.i < ids.length) ? item.i : pos;
+            const segIdx = ids[idx];
+            if (segIdx !== undefined && (item.km || item.text)) {
+              applyTranslatedLine(segIdx, item.km || item.text, item.g);
+              appliedCount++;
             }
+          });
+        } else {
+          const trList = data.translations || [];
+          trList.forEach((item, idx) => {
+            if (ids[idx] !== undefined && item && item.text) {
+              applyTranslatedLine(ids[idx], item.text, null);
+              appliedCount++;
+            }
+          });
+        }
 
-            segs[segIdx].km = cleanText || rawText;
-            segs[segIdx].speaker = segs[segIdx].g === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)';
-          }
-        });
+        if (!appliedCount) throw new Error('No translations parsed from ' + rt.model);
 
-        done += ids.length;
-        const pct = 45 + Math.round((done / total) * 30);
-        setProgress(pct, 'Translating & detecting character genders (' + done + '/' + total + ')...', 'NISAY Translating');
-        log('Translating with NISAY gpt-5.6-luna [' + category + ']… ' + done + '/' + total);
-        await _0x140d({ status: 'running', step: 2, segs: _0x13fc(segs) });
+        done += appliedCount;
+        const pct = 45 + Math.round((Math.min(done, total) / total) * 30);
+        setProgress(pct, 'Translating & detecting character genders (' + Math.min(done, total) + '/' + total + ')...', 'NISAY Translating');
+        log('Translating with NISAY ' + rt.model + ' [' + category + ']… ' + Math.min(done, total) + '/' + total);
         return;
       } catch (err) {
         clearTimeout(to);
-        if (attempt === 3) throw err;
-        await sleep(1000 * attempt);
+        if (String(err.message || '').includes('403 Forbidden')) throw err;
+        if (attempt === routes.length) throw err;
+        await sleep(250);
       }
     }
   }
 
-  // Run in parallel with concurrency pool (2 streams simultaneously)
   const queue = batches.slice();
   const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
     while (queue.length) {
@@ -2593,20 +2628,18 @@ async function translateNisay() {
   });
   await Promise.all(workers);
 
-  // GUARANTEED STORY COMPLETION PASS: Ensure 100% of all lines to the end of the video are translated!
-  for (let retryPass = 1; retryPass <= 3; retryPass++) {
+  // GUARANTEED STORY COMPLETION PASS: Ensure 100% of all lines are translated
+  for (let retryPass = 1; retryPass <= 2; retryPass++) {
     const missing = segs.map((s, i) => i).filter(i => !segs[i].km || !segs[i].km.trim());
     if (!missing.length) break;
     blog('↻ ផ្ទៀងផ្ទាត់ និងបកប្រែបន្ថែម ' + missing.length + ' ឃ្លាដែលនៅសល់ (pass ' + retryPass + ')...', 'w');
-    for (let p = 0; p < missing.length; p += 8) {
-      const slice = missing.slice(p, p + 8);
-      try {
-        await processBatch(slice);
-      } catch (err) {
-        blog('⚠ Retry line hiccup: ' + (err.message || err), 'w');
-      }
-    }
+    const slices = [];
+    for (let p = 0; p < missing.length; p += 12) slices.push(missing.slice(p, p + 12));
+    await Promise.all(slices.map(sl => processBatch(sl).catch(err => blog('⚠ Retry line hiccup: ' + (err.message || err), 'w'))));
   }
+
+  // Save step 2 state non-blockingly
+  _0x140d({ status: 'running', step: 2, segs: _0x13fc(segs) }).catch(() => {});
 
   // Safety fallback: Ensure no line is ever dropped or lost from the story
   segs.forEach(s => {
@@ -2618,7 +2651,6 @@ async function translateNisay() {
   // Intelligent drama role resolution and dialogue flow smoothing
   resolveSegmentGenders(segs);
 
-  // Count detected roles
   let fCount = segs.filter(s => s.g === 'f').length;
   let mCount = segs.filter(s => s.g === 'm').length;
 
@@ -3097,19 +3129,11 @@ if ($('nisayTestBtn')) {
     }
     if (st) { st.textContent = 'Checking key with Nisay Gateway...'; st.style.color = 'var(--mute)'; }
     try {
-      const r = await fetch('https://api.nisay.store/v1/translate', {
-        method: 'POST',
+      const r = await fetch('https://api.nisay.store/v1/models', {
+        method: 'GET',
         headers: {
-          'Authorization': 'Bearer ' + k,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          text: 'hello',
-          source_lang: 'auto',
-          target_lang: 'km',
-          model: 'gpt-5.6-luna',
-          category: 'chinese_general'
-        })
+          'Authorization': 'Bearer ' + k
+        }
       });
       if (r.ok) {
         if (st) { st.textContent = '✓ NISAY API Key is ACTIVE & Valid!'; st.style.color = 'var(--ok)'; }
