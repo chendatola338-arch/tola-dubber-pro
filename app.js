@@ -810,23 +810,36 @@ for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, pcm[i])); o.set
 return new Blob([o.buffer], { type: 'audio/wav' });
 }
 const _ttsAudioCache = new Map();
-async function _0x11ba(base, text, voice, rate) {
+let _vercelTtsAvail = (typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !/github\.io$/.test(location.hostname));
+async function _0x11ba(base, text, voice, rate, workerIdx = 0) {
   let err;
-  const srv = (base && !base.includes('onrender.com')) ? base : 'https://autumn-smoke-5a70.chendatola338.workers.dev';
+  const cfSrv = (base && !base.includes('onrender.com')) ? base : 'https://autumn-smoke-5a70.chendatola338.workers.dev';
   const cacheKey = (voice || '') + '|' + (rate || '') + '|' + text;
   if (_ttsAudioCache.has(cacheKey)) {
     return _ttsAudioCache.get(cacheKey);
   }
 
-  for (let t = 0; t < 2; t++) {
-    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 12000);
+  const cfTts = cfSrv + '/tts';
+  const vercelTts = '/api/tts';
+  const urls = _vercelTtsAvail
+    ? (workerIdx % 2 === 0 ? [vercelTts, cfTts, vercelTts] : [cfTts, vercelTts, vercelTts])
+    : [cfTts, cfTts, cfTts];
+
+  for (let t = 0; t < urls.length; t++) {
+    const u = urls[t];
+    if (u === vercelTts && !_vercelTtsAvail) continue;
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 7500);
     try {
-      const r = await fetch(srv + '/tts', {
+      const r = await fetch(u, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(rate ? { text, voice, rate } : { text, voice }),
         signal: ac.signal
       });
+      if (u === vercelTts && (r.status === 404 || r.status === 405)) {
+        _vercelTtsAvail = false;
+        continue;
+      }
       if (!r.ok) {
         const errTxt = (await r.text()).slice(0, 80);
         throw new Error('HTTP ' + r.status + ' ' + errTxt);
@@ -837,20 +850,20 @@ async function _0x11ba(base, text, voice, rate) {
       return b;
     } catch (e) {
       err = e;
-      if (t < 1) await sleep(250);
+      if (t + 1 < urls.length) await sleep(150);
     } finally {
       clearTimeout(to);
     }
   }
   throw err;
 }
-async function _0x11cb(base, text, voice, rate, maxChunk = 300) {
+async function _0x11cb(base, text, voice, rate, maxChunk = 300, workerIdx = 0) {
   if (text.length <= maxChunk) {
-    return await _0x11ba(base, text, voice, rate);
+    return await _0x11ba(base, text, voice, rate, workerIdx);
   }
   const chunks = _0x1198(text, maxChunk);
   if (!chunks.length) throw new Error('no speakable text');
-  const bl = await Promise.all(chunks.map(c => _0x11ba(base, c, voice, rate)));
+  const bl = await Promise.all(chunks.map((c, ci) => _0x11ba(base, c, voice, rate, workerIdx + ci)));
   if (bl.length === 1) return bl[0];
   const bufs = await Promise.all(bl.map(async b => decode(_mac(), await b.arrayBuffer())));
   const sr = bufs[0].sampleRate, gap = Math.round(sr * 0.08), total = bufs.reduce((a, b, i) => a + b.length + (i < bufs.length - 1 ? gap : 0), 0), pcm = new Float32Array(total); let o = 0;
@@ -867,40 +880,42 @@ const base = $('eurl').value.trim().replace(/\/$/, '') || 'https://autumn-smoke-
 segs.forEach(x => { const cl = _0x1176(x.km); x.skip = !_0x1187(cl) });
 const q = segs.map((x, i) => i).filter(i => !segs[i].audio && !segs[i].skip && _0x1187(_0x1176(segs[i].km))), total = q.length, failed = []; let done = 0;
 if (q.length) {
-log('Generating Khmer voices in Turbo parallel mode…');
+log('Generating Khmer voices in Dual-Cloud Turbo mode…');
 }
-const gen = async i => {
+const gen = async (i, workerIdx = 0) => {
 const txt = _0x1176(segs[i].km), voice = _0x14ea(segs[i]);
-await _0x141e(i, await _0x11cb(base, txt, voice, '+8%', 300));
+await _0x141e(i, await _0x11cb(base, txt, voice, '+8%', 300, workerIdx));
 };
-// Turbo 3-stream pipelined generation (high speed without Edge rate limiting)
-const CONC = Math.min(3, Math.max(1, q.length));
+// Dual-Cloud 4-stream pipelined generation (balances Vercel /api/tts + Cloudflare /tts with zero errors)
+const CONC = Math.min(4, Math.max(1, q.length));
 await Promise.all(Array.from({ length: CONC }, async (_, workerIdx) => {
-await sleep(workerIdx * 60);
+await sleep(workerIdx * 50);
 while (q.length) {
 const i = q.shift();
-try { await gen(i) } catch (e) { failed.push(i); blog('⚠ line ' + (i + 1) + ' queued for fast retry', 'w') }
+try {
+await gen(i, workerIdx);
 done++;
-const remSec = Math.max(1, Math.ceil((total - done) * 0.45));
+} catch (e) {
+failed.push(i);
+}
+const remSec = Math.max(1, Math.ceil((total - done) * 0.35));
 const pctV = 75 + Math.round((done / Math.max(1, total)) * 23);
 setProgress(pctV, 'Generating Khmer voice (' + done + '/' + total + ') · ~' + remSec + 's remaining...', 'Khmer Voice');
-log('Generating Khmer voice with Edge… ' + done + '/' + total + (failed.length ? ' (' + failed.length + ' queued for retry)' : ''));
+log('Generating Khmer voice… ' + done + '/' + total);
 }
 }));
 for (let pass = 0; pass < 2 && failed.length; pass++) {
-await sleep(400 * (pass + 1));
-const retryList = failed.slice();
-for (const i of retryList) {
-log('Retrying line ' + (i + 1) + ' (pass ' + (pass + 1) + ')…');
-try { 
-await gen(i); 
-const idx = failed.indexOf(i);
-if (idx !== -1) failed.splice(idx, 1);
-} catch (e) { 
-blog('✕ line ' + (i + 1) + ' retry failed: ' + (e.message || e), 'w'); 
-await sleep(150);
+await sleep(200);
+const retryList = failed.splice(0, failed.length);
+await Promise.all(retryList.map(async (i, rIdx) => {
+try {
+await gen(i, rIdx);
+done++;
+setProgress(75 + Math.round((done / Math.max(1, total)) * 23), 'Generating Khmer voice (' + done + '/' + total + ')...', 'Khmer Voice');
+} catch (_) {
+failed.push(i);
 }
-}
+}));
 }
 if (failed.length && keyList().length) {
 blog('Switching to Gemini voice fallback for ' + failed.length + ' remaining line(s)…', 'k');

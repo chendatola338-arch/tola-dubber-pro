@@ -559,17 +559,17 @@
         
         <div class="card">
           <div class="tabs">
-            <button class="on" data-tab="prov">
+            <button data-tab="prov">
               Providers
             </button>
-            <button data-tab="pipe">
+            <button class="on" data-tab="pipe">
               Pipeline
             </button>
             <button data-tab="subs">
               Subtitles
             </button>
           </div>
-          <section class="panel" id="tab-prov">
+          <section class="panel" id="tab-prov" hidden="">
             <p class="note" style="margin:0 0 12px">
               Choose your AI provider for speech-to-text (Transcribe) and Khmer translation.
             </p>
@@ -668,7 +668,7 @@ gemini-1.5-pro-latest</textarea>
             <p class="note" id="used">
             </p>
           </section>
-          <section class="panel" id="tab-pipe" hidden="">
+          <section class="panel" id="tab-pipe">
             <label class="f" for="voice">
               Khmer voice
             </label>
@@ -1119,7 +1119,7 @@ Hello everyone, welcome back.">
 
   <div class="toast" id="toast">
   </div>
-  <script src="app.js?v=turbo_v54"></script>
+  <script src="app.js?v=turbo_v55"></script>
   <script>
     (function () {
       const vol = document.getElementById('vol');
