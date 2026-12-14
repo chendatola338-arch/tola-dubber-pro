@@ -1463,8 +1463,8 @@ async function ensureKhmerFontReady() {
 
 function createKhmerSubtitleDrawer(W, H) {
   const minDim = Math.min(W, H);
-  const baseFs = Math.max(18, Math.min(54, Math.round(minDim * 0.046)));
-  const maxTextW = Math.round(W * 0.86); // 7% horizontal safe margin each side so letters never clip
+  const baseFs = Math.max(18, Math.min(54, Math.round(minDim * 0.048)));
+  const maxTextW = Math.round(W * 0.84); // 8% safe margin on left & right
   const bottomMargin = Math.max(18, Math.round(H * 0.055));
   const wordSeg = (typeof Intl !== 'undefined' && Intl.Segmenter) ? new Intl.Segmenter('km', { granularity: 'word' }) : null;
   const graphSeg = (typeof Intl !== 'undefined' && Intl.Segmenter) ? new Intl.Segmenter('km', { granularity: 'grapheme' }) : null;
@@ -1500,7 +1500,6 @@ function createKhmerSubtitleDrawer(W, H) {
         } else {
           cur = tok;
         }
-        // If a single unbroken token still exceeds maxW, split ONLY on grapheme cluster boundaries (never cutting ជើងអក្សរ/vowels!)
         while (ctx.measureText(cur).width > maxW) {
           const gs = splitGraphemes(cur);
           if (gs.length <= 1) break;
@@ -1518,15 +1517,14 @@ function createKhmerSubtitleDrawer(W, H) {
   function renderToOffscreen(text) {
     if (cache.has(text)) return cache.get(text);
 
-    const tmp = document.createElement('canvas');
-    const tctx = tmp.getContext('2d');
+    const work = document.createElement('canvas');
+    const wctx = work.getContext('2d', { willReadFrequently: true });
     let fs = baseFs;
     let lines = [];
 
-    // Auto-scale slightly ONLY if long dialogue wraps to > 3 lines so full text always fits inside video frame
     for (let step = 0; step < 3; step++) {
-      tctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
-      lines = wrapLines(tctx, text, maxTextW);
+      wctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
+      lines = wrapLines(wctx, text, maxTextW);
       if (lines.length <= 3 || fs <= 16) break;
       fs = Math.max(16, Math.round(fs * 0.86));
     }
@@ -1536,34 +1534,74 @@ function createKhmerSubtitleDrawer(W, H) {
       return null;
     }
 
-    const lineH = Math.round(fs * 1.62); // Generous vertical spacing for Khmer subscripts & top vowels
+    const lineH = Math.round(fs * 1.62);
     const strokeW = Math.max(3, Math.round(fs * 0.14));
     const padX = Math.round(fs * 0.65);
-    const padTop = Math.round(fs * 0.52);
-    const padBot = Math.round(fs * 0.58);
+    const padY = Math.round(fs * 0.45);
 
-    let maxLineW = 0;
-    let maxAscent = Math.round(fs * 0.96);
-    let maxDescent = Math.round(fs * 0.64);
-    for (const ln of lines) {
-      const m = tctx.measureText(ln);
-      if (m.width > maxLineW) maxLineW = m.width;
-      if (m.actualBoundingBoxAscent && m.actualBoundingBoxAscent > maxAscent) maxAscent = Math.ceil(m.actualBoundingBoxAscent);
-      if (m.actualBoundingBoxDescent && m.actualBoundingBoxDescent > maxDescent) maxDescent = Math.ceil(m.actualBoundingBoxDescent);
+    // Draw on an oversized staging canvas using explicit LTR + LEFT align so Android Skia never mis-centers or clips!
+    work.width = Math.ceil(W * 1.5);
+    work.height = Math.max(fs * 3, lines.length * lineH + fs * 2);
+
+    wctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
+    wctx.direction = 'ltr';
+    wctx.textAlign = 'left';
+    wctx.textBaseline = 'alphabetic';
+    wctx.lineJoin = 'round';
+    wctx.miterLimit = 2;
+
+    const firstBaseY = Math.round(fs * 1.35);
+    lines.forEach((ln, idx) => {
+      const m = wctx.measureText(ln);
+      const x = Math.max(strokeW + 8, Math.round((work.width - m.width) / 2));
+      const y = firstBaseY + idx * lineH;
+      wctx.lineWidth = strokeW;
+      wctx.strokeStyle = 'rgba(0, 0, 0, 0.94)';
+      wctx.strokeText(ln, x, y);
+      wctx.fillStyle = '#FFFFFF';
+      wctx.fillText(ln, x, y);
+    });
+
+    // Scan exact rendered ink pixel bounds so ZERO Khmer letters/diacritics can ever clip & centering is pixel-perfect!
+    let minX = work.width, minY = work.height, maxX = -1, maxY = -1;
+    try {
+      const img = wctx.getImageData(0, 0, work.width, work.height).data;
+      for (let y = 0; y < work.height; y++) {
+        const rowOff = y * work.width * 4;
+        for (let x = 0; x < work.width; x++) {
+          if (img[rowOff + x * 4 + 3] > 8) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+    } catch (_) {
+      minX = 0; maxX = work.width - 1;
+      minY = 0; maxY = work.height - 1;
     }
 
-    const boxW = Math.min(W - 8, Math.ceil(maxLineW + strokeW * 2 + padX * 2));
-    const textHeight = (lines.length - 1) * lineH + maxAscent + maxDescent;
-    const boxH = Math.min(H - 12, Math.ceil(textHeight + padTop + padBot + strokeW));
+    if (maxX < minX || maxY < minY) {
+      cache.set(text, null);
+      return null;
+    }
+
+    const inkW = maxX - minX + 1;
+    const inkH = maxY - minY + 1;
+    const maxBoxW = Math.max(40, W - 16);
+    const maxBoxH = Math.max(40, H - 16);
+    const scale = Math.min(1, (maxBoxW - padX * 2) / inkW, (maxBoxH - padY * 2) / inkH);
+    const drawW = Math.round(inkW * scale);
+    const drawH = Math.round(inkH * scale);
 
     const off = document.createElement('canvas');
-    off.width = Math.max(2, boxW);
-    off.height = Math.max(2, boxH);
+    off.width = Math.max(2, drawW + padX * 2);
+    off.height = Math.max(2, drawH + padY * 2);
     const ctx = off.getContext('2d');
 
-    // Crisp dark rounded backdrop for instant readability over any scene/Chinese text
     const rad = Math.min(16, Math.round(fs * 0.44));
-    ctx.fillStyle = 'rgba(5, 8, 22, 0.62)';
+    ctx.fillStyle = 'rgba(5, 8, 22, 0.64)';
     ctx.beginPath();
     if (typeof ctx.roundRect === 'function') {
       ctx.roundRect(0, 0, off.width, off.height, rad);
@@ -1575,23 +1613,7 @@ function createKhmerSubtitleDrawer(W, H) {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.lineJoin = 'round';
-    ctx.miterLimit = 2;
-
-    const cx = off.width / 2;
-    const firstBaseY = padTop + maxAscent;
-
-    lines.forEach((ln, idx) => {
-      const y = firstBaseY + idx * lineH;
-      ctx.lineWidth = strokeW;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.94)';
-      ctx.strokeText(ln, cx, y);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(ln, cx, y);
-    });
+    ctx.drawImage(work, minX, minY, inkW, inkH, padX, padY, drawW, drawH);
 
     const entry = {
       canvas: off,
