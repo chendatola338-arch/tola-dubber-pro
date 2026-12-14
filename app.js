@@ -1456,10 +1456,14 @@ let dur = 0;
 try { dur = await track.computeDuration() } catch (_) { }
 if (!Number.isFinite(dur) || dur <= 0) dur = ev0dur() || mixed.duration || 1;
 const t0 = performance.now();
+const isMobExport = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 if (m.EncodedPacketSink && m.EncodedVideoPacketSource && track.codec) {
 try {
-const fmt = cfg.fmt === 'mp4' ? new m.Mp4OutputFormat() : new m.WebMOutputFormat();
-const supV = typeof fmt.getSupportedVideoCodecs === 'function' ? fmt.getSupportedVideoCodecs() : (cfg.fmt === 'mp4' ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp8', 'vp9', 'av1']);
+const useMp4Remux = (cfg.fmt === 'mp4' || track.codec === 'avc' || track.codec === 'hevc');
+const fmt = useMp4Remux ? new m.Mp4OutputFormat() : new m.WebMOutputFormat();
+const outExt = useMp4Remux ? 'mp4' : 'webm';
+const outMime = useMp4Remux ? 'video/mp4' : 'video/webm';
+const supV = typeof fmt.getSupportedVideoCodecs === 'function' ? fmt.getSupportedVideoCodecs() : (useMp4Remux ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp8', 'vp9', 'av1']);
 if (supV.includes(track.codec)) {
 const decCfg = await track.getDecoderConfig();
 if (decCfg) {
@@ -1492,7 +1496,7 @@ _0x1495(98);
 await out.finalize();
 _0x1495(100);
 blog('Fast lossless export: ' + pkts + ' video packets remuxed in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's, duration ' + dur.toFixed(2) + 's.', 'k');
-return { blob: new Blob([out.target.buffer], { type: cfg.mime }), dur, ext: cfg.fmt };
+return { blob: new Blob([out.target.buffer], { type: outMime }), dur, ext: outExt };
 }
 }
 }
@@ -1502,19 +1506,20 @@ blog('Fast stream copy skipped (' + (remuxErr.message || remuxErr) + ') — enco
 }
 const dw = track.displayWidth || v.videoWidth || 1280, dh = track.displayHeight || v.videoHeight || 720;
 let W = 1280, H = 720;
-for (const maxD of [1920, 1280, 960, 640]) {
+const dimChoices = isMobExport ? [1280, 960, 640] : [1920, 1280, 960, 640];
+for (const maxD of dimChoices) {
 const sc = Math.min(1, maxD / Math.max(dw, dh));
 const tw = Math.max(2, Math.round(dw * sc / 2) * 2), th = Math.max(2, Math.round(dh * sc / 2) * 2);
 W = tw; H = th;
 if (!window.VideoEncoder) break;
 try {
-const sup = await VideoEncoder.isConfigSupported({ codec: cfg.vcodecFull || 'avc1.42002A', width: tw, height: th, bitrate: Math.round(Math.min(8e6, Math.max(2e6, tw * th * 3))), framerate: 30 });
+const sup = await VideoEncoder.isConfigSupported({ codec: cfg.vcodecFull || 'avc1.42002A', width: tw, height: th, bitrate: Math.round(Math.min(6e6, Math.max(1.5e6, tw * th * 2.5))), framerate: 30, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
 if (sup && sup.supported) break;
 } catch (_) { }
 }
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
 const out = new m.Output({ format: cfg.fmt === 'mp4' ? new m.Mp4OutputFormat() : new m.WebMOutputFormat(), target: new m.BufferTarget() });
-const vsrc = new m.CanvasSource(cv, { codec: cfg.codec, bitrate: Math.round(Math.min(8e6, Math.max(2e6, W * H * 3))), keyFrameInterval: 2 });
+const vsrc = new m.CanvasSource(cv, { codec: cfg.codec, bitrate: Math.round(Math.min(6e6, Math.max(1.5e6, W * H * 2.5))), keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
 out.addVideoTrack(vsrc);
 const asrc = new m.AudioBufferSource({ codec: cfg.acodec, bitrate: cfg.abitrate || 128000 });
 out.addAudioTrack(asrc);
@@ -1582,12 +1587,12 @@ async function _0x1330() {
       return false;
     }
   };
-  const vAvc = await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30 }) ? 'avc1.42002A'
-  : await ok(VideoEncoder, { codec: 'avc1.42E01E', width: 640, height: 360, bitrate: 2e6, framerate: 30 }) ? 'avc1.42E01E' : null;
-  const vVp9 = await ok(VideoEncoder, { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 4e6, framerate: 30 }) ? 'vp09.00.10.08' : null;
-  const vVp8 = await ok(VideoEncoder, { codec: 'vp8', width: 1280, height: 720, bitrate: 4e6, framerate: 30 }) ? 'vp8' : null;
+  const vAvc = await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42002A'
+  : await ok(VideoEncoder, { codec: 'avc1.42E01E', width: 640, height: 360, bitrate: 2e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42E01E' : null;
+  const vVp8 = await ok(VideoEncoder, { codec: 'vp8', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp8' : null;
+  const vVp9 = await ok(VideoEncoder, { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp09.00.10.08' : null;
 
-  // Prefer standard MP4 (AVC + AAC) if supported:
+  // 1) Standard MP4 (AVC + AAC):
   for (const sr of [48000, 44100]) {
     for (const br of [128000, 96000]) {
       if (vAvc && await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 2, bitrate: br })) {
@@ -1596,11 +1601,11 @@ async function _0x1330() {
     }
   }
 
-  // If AAC not supported (typical on Android), use WebM with Opus:
+  // 2) Android MP4 with Opus (keeps Fast Lossless AVC/HEVC Stream Copy working even when Android lacks AAC AudioEncoder!):
   if (await ok(AudioEncoder, { codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 })) {
-    if (vVp9) return { codec: 'vp9', vcodecFull: vVp9, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
+    if (vAvc) return { codec: 'avc', vcodecFull: vAvc, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'mp4', mime: 'video/mp4' };
     if (vVp8) return { codec: 'vp8', vcodecFull: vVp8, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
-    if (vAvc) return { codec: 'avc', vcodecFull: vAvc, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
+    if (vVp9) return { codec: 'vp9', vcodecFull: vVp9, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
   }
   return null;
 }
