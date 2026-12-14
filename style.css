@@ -636,16 +636,41 @@ video {
 }
 #cap {
   position: absolute;
-  left: 12px;
-  right: 12px;
+  left: 10px;
+  right: 10px;
   bottom: 48px;
   text-align: center;
   color: #fff;
   font-size: 18px;
-  font-weight: 600;
-  font-family: Inter, "Noto Sans Khmer", sans-serif;
-  text-shadow: 0 1px 3px #000, 0 0 10px #000;
+  font-weight: 700;
+  line-height: 1.55;
+  padding: 6px 10px;
+  word-break: normal;
+  overflow-wrap: break-word;
+  font-family: "Noto Sans Khmer", "Khmer OS", Inter, sans-serif;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95), 0 0 12px rgba(0, 0, 0, 0.95);
   pointer-events: none;
+}
+
+.sub-burn-row {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid rgba(170, 179, 208, 0.12);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sub-burn-note {
+  font-size: 11px !important;
+  background: rgba(0, 207, 255, 0.14) !important;
+  color: var(--acc3) !important;
+  border: 1px solid rgba(0, 207, 255, 0.35) !important;
+  padding: 3px 10px !important;
+  border-radius: 999px !important;
+  font-weight: 700 !important;
 }
 
 /* ============================================================

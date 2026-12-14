@@ -1447,6 +1447,195 @@ if (orig && vGain > 0.001) {
 if (voice) { const vs = oc.createBufferSource(); vs.buffer = voice; vs.connect(oc.destination); vs.start(0) }
 return await oc.startRendering();
 }
+async function ensureKhmerFontReady() {
+  try {
+    if (document.fonts) {
+      await Promise.race([
+        Promise.all([
+          document.fonts.load('700 32px "Noto Sans Khmer"'),
+          document.fonts.ready
+        ]),
+        sleep(1500)
+      ]);
+    }
+  } catch (_) {}
+}
+
+function createKhmerSubtitleDrawer(W, H) {
+  const minDim = Math.min(W, H);
+  const baseFs = Math.max(18, Math.min(54, Math.round(minDim * 0.046)));
+  const maxTextW = Math.round(W * 0.86); // 7% horizontal safe margin each side so letters never clip
+  const bottomMargin = Math.max(18, Math.round(H * 0.055));
+  const wordSeg = (typeof Intl !== 'undefined' && Intl.Segmenter) ? new Intl.Segmenter('km', { granularity: 'word' }) : null;
+  const graphSeg = (typeof Intl !== 'undefined' && Intl.Segmenter) ? new Intl.Segmenter('km', { granularity: 'grapheme' }) : null;
+  const cache = new Map();
+
+  function splitGraphemes(str) {
+    if (graphSeg) return Array.from(graphSeg.segment(str), x => x.segment);
+    return Array.from(str);
+  }
+
+  function wrapLines(ctx, text, maxW) {
+    const clean = String(text || '').replace(/^\[(?:ប្រុស|ស្រី|M|F)\]\s*/i, '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    const rawTokens = wordSeg ? Array.from(wordSeg.segment(clean), x => x.segment) : clean.split(/(\s+)/);
+    const tokens = [];
+    for (const tk of rawTokens) {
+      if (tokens.length && /^[?!។,.:;…»”’)\]]+$/.test(tk)) {
+        tokens[tokens.length - 1] += tk;
+      } else {
+        tokens.push(tk);
+      }
+    }
+    const lines = [];
+    let cur = '';
+    for (const tok of tokens) {
+      const cand = cur + tok;
+      if (ctx.measureText(cand).width <= maxW) {
+        cur = cand;
+      } else {
+        if (cur.trim()) {
+          lines.push(cur.trim());
+          cur = tok.trimStart();
+        } else {
+          cur = tok;
+        }
+        // If a single unbroken token still exceeds maxW, split ONLY on grapheme cluster boundaries (never cutting ជើងអក្សរ/vowels!)
+        while (ctx.measureText(cur).width > maxW) {
+          const gs = splitGraphemes(cur);
+          if (gs.length <= 1) break;
+          let cut = gs.length - 1;
+          while (cut > 1 && ctx.measureText(gs.slice(0, cut).join('')).width > maxW) cut--;
+          lines.push(gs.slice(0, cut).join('').trim());
+          cur = gs.slice(cut).join('').trimStart();
+        }
+      }
+    }
+    if (cur.trim()) lines.push(cur.trim());
+    return lines;
+  }
+
+  function renderToOffscreen(text) {
+    if (cache.has(text)) return cache.get(text);
+
+    const tmp = document.createElement('canvas');
+    const tctx = tmp.getContext('2d');
+    let fs = baseFs;
+    let lines = [];
+
+    // Auto-scale slightly ONLY if long dialogue wraps to > 3 lines so full text always fits inside video frame
+    for (let step = 0; step < 3; step++) {
+      tctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
+      lines = wrapLines(tctx, text, maxTextW);
+      if (lines.length <= 3 || fs <= 16) break;
+      fs = Math.max(16, Math.round(fs * 0.86));
+    }
+
+    if (!lines.length) {
+      cache.set(text, null);
+      return null;
+    }
+
+    const lineH = Math.round(fs * 1.62); // Generous vertical spacing for Khmer subscripts & top vowels
+    const strokeW = Math.max(3, Math.round(fs * 0.14));
+    const padX = Math.round(fs * 0.65);
+    const padTop = Math.round(fs * 0.52);
+    const padBot = Math.round(fs * 0.58);
+
+    let maxLineW = 0;
+    let maxAscent = Math.round(fs * 0.96);
+    let maxDescent = Math.round(fs * 0.64);
+    for (const ln of lines) {
+      const m = tctx.measureText(ln);
+      if (m.width > maxLineW) maxLineW = m.width;
+      if (m.actualBoundingBoxAscent && m.actualBoundingBoxAscent > maxAscent) maxAscent = Math.ceil(m.actualBoundingBoxAscent);
+      if (m.actualBoundingBoxDescent && m.actualBoundingBoxDescent > maxDescent) maxDescent = Math.ceil(m.actualBoundingBoxDescent);
+    }
+
+    const boxW = Math.min(W - 8, Math.ceil(maxLineW + strokeW * 2 + padX * 2));
+    const textHeight = (lines.length - 1) * lineH + maxAscent + maxDescent;
+    const boxH = Math.min(H - 12, Math.ceil(textHeight + padTop + padBot + strokeW));
+
+    const off = document.createElement('canvas');
+    off.width = Math.max(2, boxW);
+    off.height = Math.max(2, boxH);
+    const ctx = off.getContext('2d');
+
+    // Crisp dark rounded backdrop for instant readability over any scene/Chinese text
+    const rad = Math.min(16, Math.round(fs * 0.44));
+    ctx.fillStyle = 'rgba(5, 8, 22, 0.62)';
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(0, 0, off.width, off.height, rad);
+    } else {
+      ctx.rect(0, 0, off.width, off.height);
+    }
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+
+    const cx = off.width / 2;
+    const firstBaseY = padTop + maxAscent;
+
+    lines.forEach((ln, idx) => {
+      const y = firstBaseY + idx * lineH;
+      ctx.lineWidth = strokeW;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.94)';
+      ctx.strokeText(ln, cx, y);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(ln, cx, y);
+    });
+
+    const entry = {
+      canvas: off,
+      x: Math.round((W - off.width) / 2),
+      y: Math.max(8, H - bottomMargin - off.height)
+    };
+    if (cache.size < 400) cache.set(text, entry);
+    return entry;
+  }
+
+  let lastKey = '';
+  let lastEntry = null;
+  let searchHint = 0;
+
+  return function drawAt(g2, tSec) {
+    if (!segs || !segs.length) return;
+    let cur = '';
+    // Fast scan with monotonic hint
+    if (searchHint >= segs.length || (searchHint > 0 && tSec < segs[searchHint].t)) searchHint = 0;
+    for (let i = searchHint; i < segs.length; i++) {
+      const s = segs[i];
+      const end = Number(s.e) > s.t ? s.e : s.t + 4;
+      if (tSec >= s.t && tSec < end && s.km) {
+        cur = s.km;
+        searchHint = i;
+      } else if (s.t > tSec + 0.1) {
+        break;
+      }
+    }
+    if (!cur) {
+      lastKey = '';
+      lastEntry = null;
+      return;
+    }
+    if (cur !== lastKey) {
+      lastKey = cur;
+      lastEntry = renderToOffscreen(cur);
+    }
+    if (lastEntry) {
+      g2.drawImage(lastEntry.canvas, lastEntry.x, lastEntry.y);
+    }
+  };
+}
+
 async function _0x130e(m, cfg, mixed) {
 const input = new m.Input({ source: new m.BlobSource(curFile), formats: m.ALL_FORMATS });
 try {
@@ -1457,7 +1646,9 @@ try { dur = await track.computeDuration() } catch (_) { }
 if (!Number.isFinite(dur) || dur <= 0) dur = ev0dur() || mixed.duration || 1;
 const t0 = performance.now();
 const isMobExport = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-if (m.EncodedPacketSink && m.EncodedVideoPacketSource && track.codec) {
+const burnSubsEl = $('burnSubs');
+const burnSubs = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : true);
+if (!burnSubs && m.EncodedPacketSink && m.EncodedVideoPacketSource && track.codec) {
 try {
 const useMp4Remux = (cfg.fmt === 'mp4' || track.codec === 'avc' || track.codec === 'hevc');
 const fmt = useMp4Remux ? new m.Mp4OutputFormat() : new m.WebMOutputFormat();
@@ -1517,6 +1708,11 @@ const sup = await VideoEncoder.isConfigSupported({ codec: cfg.vcodecFull || 'avc
 if (sup && sup.supported) break;
 } catch (_) { }
 }
+if (burnSubs) {
+  await ensureKhmerFontReady();
+  log('Exporting dubbed video with burned-in Khmer subtitles (hardware accelerated)…');
+}
+const drawSub = burnSubs ? createKhmerSubtitleDrawer(W, H) : null;
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
 const out = new m.Output({ format: cfg.fmt === 'mp4' ? new m.Mp4OutputFormat() : new m.WebMOutputFormat(), target: new m.BufferTarget() });
 const vsrc = new m.CanvasSource(cv, { codec: cfg.codec, bitrate: Math.round(Math.min(6e6, Math.max(1.5e6, W * H * 2.5))), keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
@@ -1533,6 +1729,7 @@ const ts = frames === 0 ? rawTs : Math.max(lastTs + 0.0005, rawTs);
 const d = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : (1 / 30);
 lastTs = ts;
 s.draw(g2, 0, 0, W, H);
+if (drawSub) drawSub(g2, ts);
 await vsrc.add(ts, d);
 } finally { s.close() }
 frames++;
@@ -1758,8 +1955,12 @@ ev = document.createElement('video'); ev.src = v.src; ev.playsInline = true; ev.
 ev.style.cssText = 'position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));width:200px;max-height:200px;border-radius:12px;z-index:45;box-shadow:0 8px 30px rgba(0,0,0,.4);pointer-events:none;background:#000'; document.body.append(ev);
 await new Promise((r, j) => { ev.onloadedmetadata = r; ev.onerror = () => j(new Error('Could not open the video for export.')); ev.load() });
 const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, 1280 / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
+const burnSubsEl = $('burnSubs');
+const burnSubsRec = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : true);
+if (burnSubsRec) await ensureKhmerFontReady();
+const drawSubRec = burnSubsRec ? createKhmerSubtitleDrawer(W, H) : null;
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
-const paint = () => { try { g2.drawImage(ev, 0, 0, W, H) } catch (_) { } };
+const paint = () => { try { g2.drawImage(ev, 0, 0, W, H); if (drawSubRec) drawSubRec(g2, ev.currentTime || 0); } catch (_) { } };
 paint();
 const dest = ac.createMediaStreamDestination();
 const mbuf = ac.createBuffer(mixed.numberOfChannels, mixed.length, mixed.sampleRate);
