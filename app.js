@@ -1723,26 +1723,54 @@ blog('Fast stream copy skipped (' + (remuxErr.message || remuxErr) + ') — enco
 }
 }
 const dw = track.displayWidth || v.videoWidth || 1280, dh = track.displayHeight || v.videoHeight || 720;
-let W = 1280, H = 720;
-const dimChoices = isMobExport ? [960, 720, 640] : [1280, 960, 640];
+const origMax = Math.max(dw, dh);
+const origBitrate = (curFile && dur > 0) ? Math.round((curFile.size * 8) / dur) : 0;
+const calcHighBitrate = (tw, th) => {
+  const scaleRatio = (dw * dh > 0) ? Math.min(1, (tw * th) / (dw * dh)) : 1;
+  const scaledOrig = origBitrate ? Math.round(origBitrate * scaleRatio * 1.25) : 0;
+  const pixelTarget = Math.round(tw * th * 4.5);
+  return Math.round(Math.min(16e6, Math.max(3.5e6, scaledOrig, pixelTarget)));
+};
+let W = dw, H = dh, targetBitrate = calcHighBitrate(dw, dh), chosenCodec = cfg.vcodecFull, chosenLatency = 'quality';
+const dimChoices = [...new Set([Math.min(1920, origMax), 1280, 960, 720, 640].filter(d => d <= Math.max(origMax, 640)))];
+const codecChoices = cfg.codec === 'avc'
+  ? [...new Set([cfg.vcodecFull, 'avc1.64002A', 'avc1.4D002A', 'avc1.42002A', 'avc1.42E01E'].filter(Boolean))]
+  : [cfg.vcodecFull].filter(Boolean);
+let foundEncCfg = false;
 for (const maxD of dimChoices) {
-const sc = Math.min(1, maxD / Math.max(dw, dh));
-const tw = Math.max(2, Math.round(dw * sc / 2) * 2), th = Math.max(2, Math.round(dh * sc / 2) * 2);
-W = tw; H = th;
-if (!window.VideoEncoder) break;
-try {
-const sup = await VideoEncoder.isConfigSupported({ codec: cfg.vcodecFull || 'avc1.42002A', width: tw, height: th, bitrate: Math.round(Math.min(5e6, Math.max(1.2e6, tw * th * 2.2))), framerate: 30, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
-if (sup && sup.supported) break;
-} catch (_) { }
+  const sc = Math.min(1, maxD / Math.max(dw, dh));
+  const tw = Math.max(2, Math.round(dw * sc / 2) * 2), th = Math.max(2, Math.round(dh * sc / 2) * 2);
+  const br = calcHighBitrate(tw, th);
+  W = tw; H = th; targetBitrate = br;
+  if (!window.VideoEncoder) break;
+  for (const lat of ['quality', 'realtime']) {
+    for (const cStr of codecChoices) {
+      try {
+        const sup = await VideoEncoder.isConfigSupported({ codec: cStr, width: tw, height: th, bitrate: br, bitrateMode: 'variable', framerate: 30, hardwareAcceleration: 'prefer-hardware', latencyMode: lat });
+        if (sup && sup.supported) {
+          chosenCodec = cStr;
+          chosenLatency = lat;
+          foundEncCfg = true;
+          break;
+        }
+      } catch (_) { }
+    }
+    if (foundEncCfg) break;
+  }
+  if (foundEncCfg) break;
 }
 if (burnSubs) {
   await ensureKhmerFontReady();
-  log('Exporting dubbed video with burned-in Khmer subtitles (' + W + 'x' + H + ', hardware accelerated)…');
+  log('Exporting dubbed video with burned-in Khmer subtitles (' + W + 'x' + H + ' @ ' + (targetBitrate / 1e6).toFixed(1) + 'Mbps, high quality)…');
 }
 const drawSub = burnSubs ? createKhmerSubtitleDrawer(W, H) : null;
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false, desynchronized: true });
+g2.imageSmoothingEnabled = true;
+g2.imageSmoothingQuality = 'high';
 const out = new m.Output({ format: cfg.fmt === 'mp4' ? new m.Mp4OutputFormat() : new m.WebMOutputFormat(), target: new m.BufferTarget() });
-const vsrc = new m.CanvasSource(cv, { codec: cfg.codec, bitrate: Math.round(Math.min(5e6, Math.max(1.2e6, W * H * 2.2))), keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
+const vsrcOpts = { codec: cfg.codec, bitrate: targetBitrate, bitrateMode: 'variable', keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: chosenLatency };
+if (chosenCodec) vsrcOpts.fullCodecString = chosenCodec;
+const vsrc = new m.CanvasSource(cv, vsrcOpts);
 out.addVideoTrack(vsrc);
 const asrc = new m.AudioBufferSource({ codec: cfg.acodec, bitrate: cfg.abitrate || 128000 });
 out.addAudioTrack(asrc);
@@ -1765,8 +1793,9 @@ try {
 const rawTs = Number.isFinite(s.timestamp) ? Math.max(0, s.timestamp) : Math.max(0, lastTs);
 const ts = lastTs < 0 ? rawTs : Math.max(lastTs + 0.0005, rawTs);
 const d = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : (1 / 30);
-// Cap 60fps sources to ~30fps during frame burn-in (2x faster mobile export with smooth motion)
-if (pending && ts - pending.ts < 0.028) {
+// Cap 60fps sources to ~30fps on mobile for speed; preserve up to 60fps on desktop
+const minFrameGap = isMobExport ? 0.028 : 0.012;
+if (pending && ts - pending.ts < minFrameGap) {
   s.close();
   continue;
 }
@@ -1832,7 +1861,9 @@ async function _0x1330() {
       return false;
     }
   };
-  const vAvc = await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42002A'
+  const vAvc = await ok(VideoEncoder, { codec: 'avc1.64002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.64002A'
+  : await ok(VideoEncoder, { codec: 'avc1.4D002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.4D002A'
+  : await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42002A'
   : await ok(VideoEncoder, { codec: 'avc1.42E01E', width: 640, height: 360, bitrate: 2e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42E01E' : null;
   const vVp8 = await ok(VideoEncoder, { codec: 'vp8', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp8' : null;
   const vVp9 = await ok(VideoEncoder, { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp09.00.10.08' : null;
@@ -2002,12 +2033,14 @@ ac = new (window.AudioContext || window.webkitAudioContext)();
 ev = document.createElement('video'); ev.src = v.src; ev.playsInline = true; ev.muted = true;
 ev.style.cssText = 'position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));width:200px;max-height:200px;border-radius:12px;z-index:45;box-shadow:0 8px 30px rgba(0,0,0,.4);pointer-events:none;background:#000'; document.body.append(ev);
 await new Promise((r, j) => { ev.onloadedmetadata = r; ev.onerror = () => j(new Error('Could not open the video for export.')); ev.load() });
-const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, 1280 / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
+const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, 1920 / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
 const burnSubsEl = $('burnSubs');
 const burnSubsRec = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
 if (burnSubsRec) await ensureKhmerFontReady();
 const drawSubRec = burnSubsRec ? createKhmerSubtitleDrawer(W, H) : null;
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
+g2.imageSmoothingEnabled = true;
+g2.imageSmoothingQuality = 'high';
 const paint = () => { try { g2.drawImage(ev, 0, 0, W, H); if (drawSubRec) drawSubRec(g2, ev.currentTime || 0); } catch (_) { } };
 paint();
 const dest = ac.createMediaStreamDestination();
@@ -2017,7 +2050,7 @@ const cs = cv.captureStream(30), vt = cs.getVideoTracks()[0];
 let lastP = 0; const frame = () => { paint(); lastP = performance.now(); if (vt && typeof vt.requestFrame === 'function') try { vt.requestFrame() } catch (_) { } };
 const stream = new MediaStream([vt, ...dest.stream.getAudioTracks()]);
 try {
-rec = new MediaRecorder(stream, { mimeType: mime0, videoBitsPerSecond: 5e6, audioBitsPerSecond: 128000 });
+rec = new MediaRecorder(stream, { mimeType: mime0, videoBitsPerSecond: 10e6, audioBitsPerSecond: 128000 });
 } catch (_) {
 rec = new MediaRecorder(stream, { mimeType: mime0 });
 }
