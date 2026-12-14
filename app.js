@@ -1697,44 +1697,65 @@ blog('Fast stream copy skipped (' + (remuxErr.message || remuxErr) + ') — enco
 }
 const dw = track.displayWidth || v.videoWidth || 1280, dh = track.displayHeight || v.videoHeight || 720;
 let W = 1280, H = 720;
-const dimChoices = isMobExport ? [1280, 960, 640] : [1920, 1280, 960, 640];
+const dimChoices = isMobExport ? [960, 720, 640] : [1280, 960, 640];
 for (const maxD of dimChoices) {
 const sc = Math.min(1, maxD / Math.max(dw, dh));
 const tw = Math.max(2, Math.round(dw * sc / 2) * 2), th = Math.max(2, Math.round(dh * sc / 2) * 2);
 W = tw; H = th;
 if (!window.VideoEncoder) break;
 try {
-const sup = await VideoEncoder.isConfigSupported({ codec: cfg.vcodecFull || 'avc1.42002A', width: tw, height: th, bitrate: Math.round(Math.min(6e6, Math.max(1.5e6, tw * th * 2.5))), framerate: 30, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
+const sup = await VideoEncoder.isConfigSupported({ codec: cfg.vcodecFull || 'avc1.42002A', width: tw, height: th, bitrate: Math.round(Math.min(5e6, Math.max(1.2e6, tw * th * 2.2))), framerate: 30, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
 if (sup && sup.supported) break;
 } catch (_) { }
 }
 if (burnSubs) {
   await ensureKhmerFontReady();
-  log('Exporting dubbed video with burned-in Khmer subtitles (hardware accelerated)…');
+  log('Exporting dubbed video with burned-in Khmer subtitles (' + W + 'x' + H + ', hardware accelerated)…');
 }
 const drawSub = burnSubs ? createKhmerSubtitleDrawer(W, H) : null;
-const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
+const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false, desynchronized: true });
 const out = new m.Output({ format: cfg.fmt === 'mp4' ? new m.Mp4OutputFormat() : new m.WebMOutputFormat(), target: new m.BufferTarget() });
-const vsrc = new m.CanvasSource(cv, { codec: cfg.codec, bitrate: Math.round(Math.min(6e6, Math.max(1.5e6, W * H * 2.5))), keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
+const vsrc = new m.CanvasSource(cv, { codec: cfg.codec, bitrate: Math.round(Math.min(5e6, Math.max(1.2e6, W * H * 2.2))), keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' });
 out.addVideoTrack(vsrc);
 const asrc = new m.AudioBufferSource({ codec: cfg.acodec, bitrate: cfg.abitrate || 128000 });
 out.addAudioTrack(asrc);
 await out.start();
 const sink = new m.VideoSampleSink(track);
-let frames = 0, lastLog = -1, lastTs = 0;
+let frames = 0, lastLog = -1, lastTs = -1, pending = null;
+const flushPending = async (endTs) => {
+  if (!pending) return;
+  const d = Number.isFinite(endTs) && endTs > pending.ts ? Math.max(1 / 30, endTs - pending.ts) : pending.d;
+  pending.sample.draw(g2, 0, 0, W, H);
+  if (drawSub) drawSub(g2, pending.ts);
+  pending.sample.close();
+  await vsrc.add(pending.ts, d);
+  frames++;
+  pending = null;
+};
+try {
 for await (const s of sink.samples()) {
 try {
-const rawTs = Number.isFinite(s.timestamp) ? Math.max(0, s.timestamp) : lastTs;
-const ts = frames === 0 ? rawTs : Math.max(lastTs + 0.0005, rawTs);
+const rawTs = Number.isFinite(s.timestamp) ? Math.max(0, s.timestamp) : Math.max(0, lastTs);
+const ts = lastTs < 0 ? rawTs : Math.max(lastTs + 0.0005, rawTs);
 const d = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : (1 / 30);
+// Cap 60fps sources to ~30fps during frame burn-in (2x faster mobile export with smooth motion)
+if (pending && ts - pending.ts < 0.028) {
+  s.close();
+  continue;
+}
+if (pending) await flushPending(ts);
 lastTs = ts;
-s.draw(g2, 0, 0, W, H);
-if (drawSub) drawSub(g2, ts);
-await vsrc.add(ts, d);
-} finally { s.close() }
-frames++;
+pending = { sample: s, ts, d };
+} catch (err) {
+  try { s.close(); } catch (_) {}
+  throw err;
+}
 const sec = Math.floor(lastTs);
-if (sec !== lastLog) { lastLog = sec; const ep = Math.min(96, Math.round(lastTs / dur * 100)); _0x1495(Math.max(25, ep)); log('Exporting dubbed video… ' + ep + '% (' + frames + ' frames · frame-accurate, no need to keep this tab in front)') }
+if (sec !== lastLog) { lastLog = sec; const ep = Math.min(96, Math.round(lastTs / dur * 100)); _0x1495(Math.max(25, ep)); log('Exporting dubbed video… ' + ep + '% (' + frames + ' frames)') }
+}
+if (pending) await flushPending(Math.max(pending.ts + pending.d, dur));
+} finally {
+  if (pending && pending.sample) { try { pending.sample.close(); } catch (_) {} pending = null; }
 }
 if (!frames) throw new Error('no video frames could be decoded from this file');
 vsrc.close();
