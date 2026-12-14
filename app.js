@@ -225,6 +225,11 @@ localStorage.setItem('kd_vol', '65');
 if ($('bgmMode')) $('bgmMode').checked = true;
 if ($('vol')) $('vol').value = '65';
 }
+if (!localStorage.getItem('kd_burnSubs_def_v1')) {
+localStorage.setItem('kd_burnSubs_def_v1', '1');
+localStorage.setItem('kd_burnSubs', '0');
+if ($('burnSubs')) $('burnSubs').checked = false;
+}
 } catch (_) { }
 document.querySelectorAll('[data-save]').forEach(el => { const k = 'kd_' + el.id, c = el.type === 'checkbox'; try { const x = localStorage.getItem(k); if (x !== null) c ? el.checked = x === '1' : el.value = x } catch (_) { } el.addEventListener('input', () => { try { localStorage.setItem(k, c ? (el.checked ? '1' : '0') : el.value) } catch (_) { } }) });
 // Auto-migrate all users from old expired NISAY keys to active fresh key
@@ -1669,7 +1674,7 @@ if (!Number.isFinite(dur) || dur <= 0) dur = ev0dur() || mixed.duration || 1;
 const t0 = performance.now();
 const isMobExport = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 const burnSubsEl = $('burnSubs');
-const burnSubs = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : true);
+const burnSubs = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
 if (!burnSubs && m.EncodedPacketSink && m.EncodedVideoPacketSource && track.codec) {
 try {
 const useMp4Remux = (cfg.fmt === 'mp4' || track.codec === 'avc' || track.codec === 'hevc');
@@ -1999,7 +2004,7 @@ ev.style.cssText = 'position:fixed;right:14px;bottom:calc(14px + env(safe-area-i
 await new Promise((r, j) => { ev.onloadedmetadata = r; ev.onerror = () => j(new Error('Could not open the video for export.')); ev.load() });
 const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, 1280 / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
 const burnSubsEl = $('burnSubs');
-const burnSubsRec = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : true);
+const burnSubsRec = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
 if (burnSubsRec) await ensureKhmerFontReady();
 const drawSubRec = burnSubsRec ? createKhmerSubtitleDrawer(W, H) : null;
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
