@@ -1825,8 +1825,14 @@ blog('Frame-accurate export: ' + frames + ' frames encoded in ' + ((performance.
 return { blob: new Blob([out.target.buffer], { type: cfg.mime }), dur, ext: cfg.fmt };
 } finally { try { input.dispose() } catch (_) { } }
 }
+function makeExportFilename(ext) {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  return 'TOLA-Khmer-Dub-' + stamp + '.' + (ext || 'mp4');
+}
 async function _0x131f(blob, ext, handle) {
-let where, name = 'khmer-dubbed.' + ext, usedHandle = false;
+let where, name = makeExportFilename(ext), usedHandle = false;
 if (handle && handle.name.toLowerCase().endsWith('.' + ext)) {
 try {
 name = handle.name;
@@ -2105,6 +2111,28 @@ b.disabled = false;
 let xUrl = '';
 let _lastExportedBlob = null;
 let _lastExportedName = '';
+function triggerBlobSave(url, filename) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || makeExportFilename('mp4');
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+async function shareExportedVideo() {
+  if (!_lastExportedBlob || !navigator.canShare) return false;
+  try {
+    const file = new File([_lastExportedBlob], _lastExportedName || makeExportFilename('mp4'), { type: _lastExportedBlob.type || 'video/mp4' });
+    if (navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        files: [file],
+        title: 'Khmer Dubbed Video'
+      });
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 function _0x1352(r) {
 if (xUrl) URL.revokeObjectURL(xUrl); xUrl = URL.createObjectURL(r.blob);
 _lastExportedBlob = r.blob;
@@ -2114,33 +2142,41 @@ $('xinfo').textContent = r.name + ' · ' + (r.blob.size / 1048576).toFixed(1) + 
 $('xopen').href = xUrl; $('xopen').dataset.n = r.name;
 const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isAndroid = /Android/i.test(navigator.userAgent);
+const shareBtn = $('xshare');
 if (isIos) {
   $('xwhere').textContent = '📲 សម្រាប់ iPhone: ចុចប៊ូតុងខាងក្រោម ឬចុចសញ្ញា Share [↑] នៅខាងក្រោម Safari រួចជ្រើសរើស "Save Video" ដើម្បីចូល Photos App។';
   $('xsave').innerHTML = '📲 Save Video ចូល Photos (iPhone)';
+  if (shareBtn) shareBtn.style.display = 'none';
 } else if (isAndroid) {
-  $('xwhere').textContent = '📲 វីដេអូបានទាញយកដោយជោគជ័យ! បងអាចបើកមើលក្នុងកម្មវិធី Files / Downloads ឬចុចប៊ូតុងខាងក្រោមដើម្បីរក្សាទុកក្នុង Gallery ឬចែករំលែក។';
-  $('xsave').innerHTML = '📥 ទាញយក / Save ចូល Gallery (Android)';
+  $('xwhere').textContent = '📲 វីដេអូត្រូវបានទាញយកចូលថត Download រួចរាល់! ប្រព័ន្ធ Android នឹងបង្ហាញក្នុង Gallery (Albums → Download / Videos) ដោយស្វ័យប្រវត្តិ។ បើមិនទាន់ឃើញ សូមចុច "Save Video" ខាងក្រោមម្ដងទៀត។';
+  $('xsave').innerHTML = '💾 Save Video ចូលទូរសព្ទ (Download → Gallery)';
+  let canShareFile = false;
+  try {
+    const tf = new File([r.blob], r.name || 'video.mp4', { type: r.blob.type || 'video/mp4' });
+    canShareFile = !!(navigator.canShare && navigator.canShare({ files: [tf] }));
+  } catch (_) {}
+  if (shareBtn) shareBtn.style.display = canShareFile ? 'block' : 'none';
 } else {
   $('xwhere').textContent = 'Your video was ' + r.where + '. ' + (r.handle ? '' : 'Websites can’t open folders for you: in Chrome or Edge press Ctrl+J (⌘+Shift+J on Mac) and click “Show in folder”.');
   $('xsave').innerHTML = '💾 Save Video';
+  if (shareBtn) shareBtn.style.display = 'none';
 }
 $('xmod').classList.add('on'); confetti(); setTimeout(confetti, 700); setTimeout(confetti, 1400);
 }
 $('xsave').onclick = async () => {
-  if (_lastExportedBlob && navigator.canShare) {
-    try {
-      const file = new File([_lastExportedBlob], _lastExportedName || 'khmer-dubbed.mp4', { type: _lastExportedBlob.type || 'video/mp4' });
-      if (navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: 'Khmer Dubbed Video'
-        });
-        return;
-      }
-    } catch (_) {}
-  }
-  const a = document.createElement('a'); a.href = xUrl; a.download = $('xopen').dataset.n || 'khmer-dubbed'; a.click(); toast('Saving copy…');
+  const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIos && await shareExportedVideo()) return;
+  const dlUrl = _lastExportedBlob ? URL.createObjectURL(_lastExportedBlob) : xUrl;
+  triggerBlobSave(dlUrl, _lastExportedName || $('xopen').dataset.n || makeExportFilename('mp4'));
+  if (_lastExportedBlob && dlUrl !== xUrl) setTimeout(() => { try { URL.revokeObjectURL(dlUrl); } catch (_) {} }, 60000);
+  toast('✓ កំពុងរក្សាទុកវីដេអូចូល Download → Gallery...');
 };
+if ($('xshare')) {
+  $('xshare').onclick = async () => {
+    const ok = await shareExportedVideo();
+    if (!ok) toast('ឧបករណ៍នេះមិនគាំទ្រការ Share ផ្ទាល់ទេ');
+  };
+}
 $('xclose').onclick = () => $('xmod').classList.remove('on');
 $('xmod').onclick = e => { if (e.target === $('xmod')) $('xmod').classList.remove('on') };
 let _saveListTimer;
