@@ -1399,14 +1399,107 @@ const bgmEl = $('bgmMode');
 const isBgmActive = bgmEl ? bgmEl.checked : true;
 const totalDur = Math.max(dur || 0, ev0dur(), voice ? voice.duration : 0, 1);
 const len = Math.max(1, Math.ceil(totalDur * sr));
-if (vGain <= 0.001 && voice && voice.sampleRate === sr) {
-const out = _mac().createBuffer(2, len, sr);
-const vData = voice.getChannelData(0), c0 = out.getChannelData(0), c1 = out.getChannelData(1);
-const copyLen = Math.min(len, vData.length);
-c0.set(vData.subarray(0, copyLen));
-c1.set(vData.subarray(0, copyLen));
-return out;
+
+let windows = [];
+if (vGain > 0.001 && isBgmActive && segs && segs.length) {
+  updateSpeechWindows();
+  windows = _speechWindows || [];
 }
+
+// Prefer streaming audio decode via Mediabunny so 11-min+ MP4 files don't copy 400MB+ into RAM via arrayBuffer()
+if (vGain <= 0.001 || (curFile && curFile.size > 20 * 1024 * 1024) || totalDur > 90) {
+  let out = _mac().createBuffer(2, len, sr);
+  const c0 = out.getChannelData(0), c1 = out.getChannelData(1);
+  if (voice) {
+    const vData = voice.getChannelData(0), vSr = voice.sampleRate;
+    if (vSr === sr) {
+      const copyLen = Math.min(len, vData.length);
+      c0.set(vData.subarray(0, copyLen));
+      c1.set(vData.subarray(0, copyLen));
+    } else {
+      const ratio = vSr / sr;
+      const copyLen = Math.min(len, Math.ceil(vData.length / ratio));
+      for (let i = 0; i < copyLen; i++) {
+        const pos = i * ratio, idx = pos | 0, frac = pos - idx;
+        const s0 = vData[idx] || 0, s1 = idx + 1 < vData.length ? vData[idx + 1] : s0;
+        const val = s0 + (s1 - s0) * frac;
+        c0[i] = val; c1[i] = val;
+      }
+    }
+  }
+  if (vGain <= 0.001) return out;
+
+  let streamOk = false;
+  try {
+    const m = await _0x12ec();
+    if (m && m.AudioBufferSink) {
+      const ain = new m.Input({ source: new m.BlobSource(curFile), formats: m.ALL_FORMATS });
+      try {
+        const atrk = await ain.getPrimaryAudioTrack();
+        if (!atrk) {
+          streamOk = true; // Video has no original audio track
+        } else if (await atrk.canDecode()) {
+          const asink = new m.AudioBufferSink(atrk);
+          let wi = 0;
+          const fastGainAt = (t) => {
+            if (!windows.length) return vGain;
+            while (wi < windows.length && t > windows[wi].end + 0.18) wi++;
+            if (wi >= windows.length) return vGain;
+            const win = windows[wi];
+            if (t < win.start - 0.08) return vGain;
+            if (t < win.start) return vGain * ((win.start - t) / 0.08);
+            if (t <= win.end) return 0;
+            return vGain * ((t - win.end) / 0.18);
+          };
+          for await (const item of asink.buffers()) {
+            const b = item.buffer;
+            const bSr = b.sampleRate, bLen = b.length, bCh = b.numberOfChannels;
+            const b0 = b.getChannelData(0), b1 = bCh > 1 ? b.getChannelData(1) : b0;
+            const startSec = Math.max(0, item.timestamp);
+            const skipSec = startSec - item.timestamp;
+            const startDst = Math.round(startSec * sr);
+            if (startDst >= len) continue;
+            if (bSr === sr) {
+              const srcOff = Math.min(bLen, Math.round(skipSec * bSr));
+              const cnt = Math.min(bLen - srcOff, len - startDst);
+              for (let i = 0; i < cnt; i++) {
+                const g = fastGainAt(startSec + i / sr);
+                if (g > 0) {
+                  const dst = startDst + i;
+                  c0[dst] = Math.max(-1, Math.min(1, c0[dst] + b0[srcOff + i] * g));
+                  c1[dst] = Math.max(-1, Math.min(1, c1[dst] + b1[srcOff + i] * g));
+                }
+              }
+            } else {
+              const ratio = bSr / sr;
+              const srcOff = skipSec * bSr;
+              const availSrc = Math.max(0, bLen - srcOff);
+              const outCnt = Math.min(Math.floor(availSrc / ratio), len - startDst);
+              for (let i = 0; i < outCnt; i++) {
+                const g = fastGainAt(startSec + i / sr);
+                if (g > 0) {
+                  const pos = srcOff + i * ratio, idx = pos | 0, frac = pos - idx;
+                  const dst = startDst + i;
+                  const l0 = b0[idx] || 0, l1 = idx + 1 < bLen ? b0[idx + 1] : l0;
+                  const r0 = b1[idx] || 0, r1 = idx + 1 < bLen ? b1[idx + 1] : r0;
+                  c0[dst] = Math.max(-1, Math.min(1, c0[dst] + (l0 + (l1 - l0) * frac) * g));
+                  c1[dst] = Math.max(-1, Math.min(1, c1[dst] + (r0 + (r1 - r0) * frac) * g));
+                }
+              }
+            }
+          }
+          streamOk = true;
+          if (windows.length) blog('✓ Studio Smart BGM Mixing (Low-RAM Stream): Silenced Chinese dialogue across ' + windows.length + ' cues.', 'k');
+        }
+      } finally { try { ain.dispose(); } catch (_) {} }
+    }
+  } catch (streamErr) {
+    blog('⚠ Stream audio mix fallback (' + (streamErr.message || streamErr) + ') — using full decode.', 'w');
+  }
+  if (streamOk) return out;
+  out = null;
+}
+
 let orig = null;
 if (vGain > 0.001) {
 try { orig = await decode(_mac(), await curFile.arrayBuffer()) } catch (_) { blog('⚠ Original audio could not be decoded; exporting with the Khmer voice only.', 'w') }
@@ -1416,8 +1509,6 @@ if (orig && vGain > 0.001) {
   const n = oc.createBufferSource(), g = oc.createGain();
   n.buffer = orig;
   if (isBgmActive && segs && segs.length) {
-    updateSpeechWindows();
-    const windows = _speechWindows;
     g.gain.setValueAtTime(vGain, 0);
 
     let lastScheduledTime = 0;
@@ -1663,22 +1754,102 @@ function createKhmerSubtitleDrawer(W, H) {
   };
 }
 
-async function _0x130e(m, cfg, mixed) {
+function createPagedTarget(m, mime) {
+  const BLOCK = 2 * 1024 * 1024;
+  const blocks = [];
+  let totalSize = 0;
+  const writeAt = (data, pos) => {
+    let off = 0;
+    const len = data.byteLength;
+    while (off < len) {
+      const p = pos + off;
+      const bi = Math.floor(p / BLOCK);
+      while (blocks.length <= bi) blocks.push(new Uint8Array(BLOCK));
+      const inOff = p - bi * BLOCK;
+      const n = Math.min(len - off, BLOCK - inOff);
+      blocks[bi].set(data.subarray(off, off + n), inOff);
+      off += n;
+    }
+    if (pos + len > totalSize) totalSize = pos + len;
+  };
+  const writable = new WritableStream({
+    write(chunk) {
+      if (chunk && chunk.type === 'write' && chunk.data) {
+        writeAt(chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data), chunk.position || 0);
+      }
+    }
+  });
+  return {
+    target: new m.StreamTarget(writable),
+    toBlob() {
+      if (!totalSize) return new Blob([], { type: mime });
+      const lastIdx = Math.floor((totalSize - 1) / BLOCK);
+      const rem = totalSize - lastIdx * BLOCK;
+      const parts = blocks.slice(0, lastIdx);
+      parts.push(blocks[lastIdx].subarray(0, rem));
+      blocks.length = 0;
+      return new Blob(parts, { type: mime });
+    }
+  };
+}
+function createAudioFeeder(asrc, audioBuf) {
+  if (!audioBuf || !audioBuf.length) {
+    return { feedUpTo: async () => {}, flushRest: async () => {} };
+  }
+  const sr = audioBuf.sampleRate;
+  const nCh = audioBuf.numberOfChannels;
+  const totalSamples = audioBuf.length;
+  const chunkSamples = sr * 10;
+  const ac = _mac();
+  let fed = 0;
+  const pushRange = async (start, end) => {
+    const count = end - start;
+    if (count <= 0) return;
+    const sliceBuf = ac.createBuffer(nCh, count, sr);
+    for (let ch = 0; ch < nCh; ch++) {
+      sliceBuf.getChannelData(ch).set(audioBuf.getChannelData(ch).subarray(start, end));
+    }
+    await asrc.add(sliceBuf);
+  };
+  return {
+    async feedUpTo(sec) {
+      const target = Math.min(totalSamples, Math.floor(Math.max(0, sec) * sr));
+      while (target - fed >= chunkSamples) {
+        const end = Math.min(totalSamples, fed + chunkSamples);
+        await pushRange(fed, end);
+        fed = end;
+      }
+    },
+    async flushRest() {
+      while (fed < totalSamples) {
+        const end = Math.min(totalSamples, fed + chunkSamples);
+        await pushRange(fed, end);
+        fed = end;
+      }
+    }
+  };
+}
+async function _0x130e(m, cfg, mixedRef) {
+let mixed = mixedRef && mixedRef.buf ? mixedRef.buf : mixedRef;
 const input = new m.Input({ source: new m.BlobSource(curFile), formats: m.ALL_FORMATS });
 try {
 const track = await input.getPrimaryVideoTrack();
 if (!track) throw new Error('no video track found in this file');
 let dur = 0;
 try { dur = await track.computeDuration() } catch (_) { }
-if (!Number.isFinite(dur) || dur <= 0) dur = ev0dur() || mixed.duration || 1;
+if (!Number.isFinite(dur) || dur <= 0) dur = ev0dur() || (mixed && mixed.duration) || 1;
 const t0 = performance.now();
 const isMobExport = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+const usePagedOut = !!(m.StreamTarget && window.WritableStream && (isMobExport || (curFile && curFile.size > 30 * 1024 * 1024) || dur > 90));
+const makeAudioOpts = () => (cfg.acodec && cfg.acodec.startsWith('pcm'))
+  ? { codec: cfg.acodec }
+  : { codec: cfg.acodec, bitrate: cfg.abitrate || 128000 };
 const burnSubsEl = $('burnSubs');
 const burnSubs = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
 if (!burnSubs && m.EncodedPacketSink && m.EncodedVideoPacketSource && track.codec) {
 try {
 const useMp4Remux = (cfg.fmt === 'mp4' || track.codec === 'avc' || track.codec === 'hevc');
-const fmt = useMp4Remux ? new m.Mp4OutputFormat() : new m.WebMOutputFormat();
+const fmt = useMp4Remux ? new m.Mp4OutputFormat(usePagedOut ? { fastStart: false } : {}) : new m.WebMOutputFormat();
 const outExt = useMp4Remux ? 'mp4' : 'webm';
 const outMime = useMp4Remux ? 'video/mp4' : 'video/webm';
 const supV = typeof fmt.getSupportedVideoCodecs === 'function' ? fmt.getSupportedVideoCodecs() : (useMp4Remux ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp8', 'vp9', 'av1']);
@@ -1686,35 +1857,46 @@ if (supV.includes(track.codec)) {
 const decCfg = await track.getDecoderConfig();
 if (decCfg) {
 log('Exporting dubbed video (fast lossless stream copy)…');
-const out = new m.Output({ format: fmt, target: new m.BufferTarget() });
+const paged = (useMp4Remux && usePagedOut) ? createPagedTarget(m, outMime) : null;
+const out = new m.Output({ format: fmt, target: paged ? paged.target : new m.BufferTarget() });
 const vsrc = new m.EncodedVideoPacketSource(track.codec);
 out.addVideoTrack(vsrc, { rotation: track.rotation || 0 });
-const asrc = new m.AudioBufferSource({ codec: cfg.acodec, bitrate: cfg.abitrate || 128000 });
+const asrc = new m.AudioBufferSource(makeAudioOpts());
 out.addAudioTrack(asrc);
 await out.start();
+const feeder = createAudioFeeder(asrc, mixed);
 const psink = new m.EncodedPacketSink(track);
 const meta = { decoderConfig: decCfg };
-let pkts = 0, shift = 0, lastPct = -1;
+let pkts = 0, shift = 0, lastPct = -1, prevGopMax = 0, maxSeen = 0;
 for await (const pkt of psink.packets()) {
 if (pkts === 0 && pkt.timestamp < 0) shift = -pkt.timestamp;
-const ts = Math.max(0, pkt.timestamp + shift);
+const rawTs = Math.max(0, pkt.timestamp + shift);
+if (pkt.type === 'key' && pkts > 0) prevGopMax = maxSeen;
+const ts = Math.max(prevGopMax, rawTs);
+maxSeen = Math.max(maxSeen, ts);
 const d = Number.isFinite(pkt.duration) && pkt.duration >= 0 ? pkt.duration : 0;
-const p2 = (shift !== 0 && pkt.clone) ? pkt.clone({ timestamp: ts, duration: d }) : pkt;
+const needClone = (shift !== 0 || ts !== pkt.timestamp) && typeof pkt.clone === 'function';
+const p2 = needClone ? pkt.clone({ timestamp: ts, duration: d }) : pkt;
 await vsrc.add(p2, pkts === 0 ? meta : undefined);
 pkts++;
-const pct = Math.min(92, Math.max(25, Math.round(25 + (ts / dur) * 67)));
-if (pct !== lastPct) { lastPct = pct; _0x1495(pct) }
+if (pkts % 90 === 0) await feeder.feedUpTo(ts);
+const pct = Math.min(95, Math.max(25, Math.round(25 + (ts / dur) * 70)));
+if (pct !== lastPct) { lastPct = pct; _0x1495(pct); if (pct % 10 === 0) log('Fast stream copy… ' + pct + '%'); }
 }
 if (pkts > 0) {
 vsrc.close();
-_0x1495(94);
-await asrc.add(mixed);
+_0x1495(97); log('Finalizing audio track…');
+await feeder.flushRest();
 asrc.close();
-_0x1495(98);
+mixed = null;
+if (mixedRef && mixedRef.buf) mixedRef.buf = null;
+_0x1495(99); log('Finalizing MP4 video file…');
 await out.finalize();
 _0x1495(100);
+const outBlob = paged ? paged.toBlob() : new Blob([out.target.buffer], { type: outMime });
+if (!paged && out.target) out.target.buffer = null;
 blog('Fast lossless export: ' + pkts + ' video packets remuxed in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's, duration ' + dur.toFixed(2) + 's.', 'k');
-return { blob: new Blob([out.target.buffer], { type: outMime }), dur, ext: outExt };
+return { blob: outBlob, dur, ext: outExt };
 }
 }
 }
@@ -1722,6 +1904,7 @@ return { blob: new Blob([out.target.buffer], { type: outMime }), dur, ext: outEx
 blog('Fast stream copy skipped (' + (remuxErr.message || remuxErr) + ') — encoding video frames instead…');
 }
 }
+if (cfg.remuxOnly) throw new Error('Hardware VideoEncoder unavailable for frame re-encoding');
 const dw = track.displayWidth || v.videoWidth || 1280, dh = track.displayHeight || v.videoHeight || 720;
 const origMax = Math.max(dw, dh);
 const origBitrate = (curFile && dur > 0) ? Math.round((curFile.size * 8) / dur) : 0;
@@ -1731,8 +1914,9 @@ const calcHighBitrate = (tw, th) => {
   const pixelTarget = Math.round(tw * th * 4.5);
   return Math.round(Math.min(16e6, Math.max(3.5e6, scaledOrig, pixelTarget)));
 };
+const maxMobBurn = (isMobExport && dur > 480) ? 960 : (isMobExport && dur > 180) ? 1280 : 1920;
 let W = dw, H = dh, targetBitrate = calcHighBitrate(dw, dh), chosenCodec = cfg.vcodecFull, chosenLatency = 'quality';
-const dimChoices = [...new Set([Math.min(1920, origMax), 1280, 960, 720, 640].filter(d => d <= Math.max(origMax, 640)))];
+const dimChoices = [...new Set([Math.min(maxMobBurn, origMax), 1280, 960, 720, 640].filter(d => d <= Math.max(origMax, 640)))];
 const codecChoices = cfg.codec === 'avc'
   ? [...new Set([cfg.vcodecFull, 'avc1.64002A', 'avc1.4D002A', 'avc1.42002A', 'avc1.42E01E'].filter(Boolean))]
   : [cfg.vcodecFull].filter(Boolean);
@@ -1761,20 +1945,23 @@ for (const maxD of dimChoices) {
 }
 if (burnSubs) {
   await ensureKhmerFontReady();
-  log('Exporting dubbed video with burned-in Khmer subtitles (' + W + 'x' + H + ' @ ' + (targetBitrate / 1e6).toFixed(1) + 'Mbps, high quality)…');
+  log('Exporting dubbed video with burned-in Khmer subtitles (' + W + 'x' + H + ' @ ' + (targetBitrate / 1e6).toFixed(1) + 'Mbps)…');
 }
 const drawSub = burnSubs ? createKhmerSubtitleDrawer(W, H) : null;
 const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false, desynchronized: true });
 g2.imageSmoothingEnabled = true;
 g2.imageSmoothingQuality = 'high';
-const out = new m.Output({ format: cfg.fmt === 'mp4' ? new m.Mp4OutputFormat() : new m.WebMOutputFormat(), target: new m.BufferTarget() });
+const pagedEnc = (cfg.fmt === 'mp4' && usePagedOut) ? createPagedTarget(m, cfg.mime) : null;
+const outFmtEnc = cfg.fmt === 'mp4' ? new m.Mp4OutputFormat(pagedEnc ? { fastStart: false } : {}) : new m.WebMOutputFormat();
+const out = new m.Output({ format: outFmtEnc, target: pagedEnc ? pagedEnc.target : new m.BufferTarget() });
 const vsrcOpts = { codec: cfg.codec, bitrate: targetBitrate, bitrateMode: 'variable', keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: chosenLatency };
 if (chosenCodec) vsrcOpts.fullCodecString = chosenCodec;
 const vsrc = new m.CanvasSource(cv, vsrcOpts);
 out.addVideoTrack(vsrc);
-const asrc = new m.AudioBufferSource({ codec: cfg.acodec, bitrate: cfg.abitrate || 128000 });
+const asrc = new m.AudioBufferSource(makeAudioOpts());
 out.addAudioTrack(asrc);
 await out.start();
+const feeder = createAudioFeeder(asrc, mixed);
 const sink = new m.VideoSampleSink(track);
 let frames = 0, lastLog = -1, lastTs = -1, pending = null;
 const flushPending = async (endTs) => {
@@ -1785,6 +1972,7 @@ const flushPending = async (endTs) => {
   pending.sample.close();
   await vsrc.add(pending.ts, d);
   frames++;
+  if (frames % 150 === 0) await feeder.feedUpTo(pending.ts);
   pending = null;
 };
 try {
@@ -1815,14 +2003,18 @@ if (pending) await flushPending(Math.max(pending.ts + pending.d, dur));
 }
 if (!frames) throw new Error('no video frames could be decoded from this file');
 vsrc.close();
-_0x1495(97);
-await asrc.add(mixed);
+_0x1495(97); log('Finalizing audio track…');
+await feeder.flushRest();
 asrc.close();
-_0x1495(99);
+mixed = null;
+if (mixedRef && mixedRef.buf) mixedRef.buf = null;
+_0x1495(99); log('Finalizing MP4 video file…');
 await out.finalize();
 _0x1495(100);
+const outBlob = pagedEnc ? pagedEnc.toBlob() : new Blob([out.target.buffer], { type: cfg.mime });
+if (!pagedEnc && out.target) out.target.buffer = null;
 blog('Frame-accurate export: ' + frames + ' frames encoded in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's, duration ' + dur.toFixed(2) + 's (same as the original).', 'k');
-return { blob: new Blob([out.target.buffer], { type: cfg.mime }), dur, ext: cfg.fmt };
+return { blob: outBlob, dur, ext: cfg.fmt };
 } finally { try { input.dispose() } catch (_) { } }
 }
 function makeExportFilename(ext) {
@@ -1858,7 +2050,6 @@ where = 'saved as “' + name + '” in your browser’s Downloads folder';
 return { blob, name, where, handle: usedHandle };
 }
 async function _0x1330() {
-  if (!window.VideoEncoder || !window.AudioEncoder) return null;
   const ok = async (p, c) => {
     try {
       const x = await p.isConfigSupported(c);
@@ -1867,27 +2058,42 @@ async function _0x1330() {
       return false;
     }
   };
-  const vAvc = await ok(VideoEncoder, { codec: 'avc1.64002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.64002A'
-  : await ok(VideoEncoder, { codec: 'avc1.4D002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.4D002A'
-  : await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42002A'
-  : await ok(VideoEncoder, { codec: 'avc1.42E01E', width: 640, height: 360, bitrate: 2e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42E01E' : null;
-  const vVp8 = await ok(VideoEncoder, { codec: 'vp8', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp8' : null;
-  const vVp9 = await ok(VideoEncoder, { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp09.00.10.08' : null;
+  const vAvc = window.VideoEncoder ? (
+    await ok(VideoEncoder, { codec: 'avc1.64002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.64002A'
+    : await ok(VideoEncoder, { codec: 'avc1.4D002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.4D002A'
+    : await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42002A'
+    : await ok(VideoEncoder, { codec: 'avc1.42E01E', width: 640, height: 360, bitrate: 2e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42E01E' : null
+  ) : null;
+  const vVp8 = window.VideoEncoder && await ok(VideoEncoder, { codec: 'vp8', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp8' : null;
+  const vVp9 = window.VideoEncoder && await ok(VideoEncoder, { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp09.00.10.08' : null;
 
-  // 1) Standard MP4 (AVC + AAC):
-  for (const sr of [48000, 44100]) {
-    for (const br of [128000, 96000]) {
-      if (vAvc && await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 2, bitrate: br })) {
-        return { codec: 'avc', vcodecFull: vAvc, acodec: 'aac', asr: sr, abitrate: br, fmt: 'mp4', mime: 'video/mp4' };
+  if (window.AudioEncoder) {
+    // 1) Standard MP4 (AVC + AAC):
+    for (const sr of [48000, 44100]) {
+      for (const br of [128000, 96000]) {
+        if (vAvc && await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 2, bitrate: br })) {
+          return { codec: 'avc', vcodecFull: vAvc, acodec: 'aac', asr: sr, abitrate: br, fmt: 'mp4', mime: 'video/mp4' };
+        }
       }
+    }
+
+    // 2) Android MP4 with Opus (keeps Fast Lossless AVC/HEVC Stream Copy working even when Android lacks AAC AudioEncoder!):
+    if (await ok(AudioEncoder, { codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 })) {
+      if (vAvc) return { codec: 'avc', vcodecFull: vAvc, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'mp4', mime: 'video/mp4' };
+      if (vVp8) return { codec: 'vp8', vcodecFull: vVp8, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
+      if (vVp9) return { codec: 'vp9', vcodecFull: vVp9, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
+    }
+
+    // 2b) Fast Lossless Stream Copy even if VideoEncoder is missing but AudioEncoder works (e.g. iOS Safari variations):
+    if (await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 2, bitrate: 128000 })) {
+      return { codec: 'avc', vcodecFull: 'avc1.42002A', acodec: 'aac', asr: 44100, abitrate: 128000, fmt: 'mp4', mime: 'video/mp4', remuxOnly: true };
     }
   }
 
-  // 2) Android MP4 with Opus (keeps Fast Lossless AVC/HEVC Stream Copy working even when Android lacks AAC AudioEncoder!):
-  if (await ok(AudioEncoder, { codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 })) {
-    if (vAvc) return { codec: 'avc', vcodecFull: vAvc, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'mp4', mime: 'video/mp4' };
-    if (vVp8) return { codec: 'vp8', vcodecFull: vVp8, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
-    if (vVp9) return { codec: 'vp9', vcodecFull: vVp9, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
+  // 3) Pure-JS PCM MP4 fallback when AudioEncoder is unavailable (allows 10s Fast Lossless Stream Copy on iOS Safari instead of 11-min MediaRecorder!)
+  const burnEl = $('burnSubs');
+  if (!burnEl || !burnEl.checked || vAvc) {
+    return { codec: 'avc', vcodecFull: vAvc || 'avc1.42002A', acodec: 'pcm-s16', asr: 24000, abitrate: 384000, fmt: 'mp4', mime: 'video/mp4', remuxOnly: !vAvc };
   }
   return null;
 }
@@ -2018,18 +2224,21 @@ v.pause(); _0x12b9(); dubbing = false;
 let ac = null, ev, drv, drw, rec, result = null;
 try {
 log('Preparing audio…'); _0x1495(10);
-const targetSr = (offCfg && offCfg.asr) || 48000;
-const voice = await _0x1264(await _0x1297(), ev0dur(), targetSr); _0x1495(18);
-const mixed = await _0x12fd(voice, ev0dur(), targetSr); _0x1495(24);
+const targetSr = (offCfg && offCfg.asr) || 44100;
+let voice = await _0x1264(await _0x1297(), ev0dur(), targetSr); _0x1495(18);
+let mixed = await _0x12fd(voice, ev0dur(), targetSr); voice = null; _0x1495(24);
 blog('Export: ' + clips.length + ' voice clips ready, video ' + (v.duration || 0).toFixed(1) + 's, format ' + (offCfg ? offCfg.mime + ' (frame-accurate)' : mime0.split(';')[0] + ' (real-time)'));
 let rawExport = null;
+const mixedRef = { buf: mixed };
 if (offCfg) {
 try {
 log('Loading the frame-accurate exporter…');
-rawExport = await _0x130e(await _0x12ec(), offCfg, mixed);
+rawExport = await _0x130e(await _0x12ec(), offCfg, mixedRef);
 } catch (e) { blog('⚠ Frame-accurate export unavailable (' + (e.message || e) + ') — using real-time recording instead.', 'w'); rawExport = null }
 }
+mixed = mixedRef.buf;
 if (rawExport) {
+mixed = null; mixedRef.buf = null;
 _0x1495(100);
 result = await _0x131f(rawExport.blob, rawExport.ext, handle);
 result.dur = rawExport.dur;
@@ -2039,7 +2248,9 @@ ac = new (window.AudioContext || window.webkitAudioContext)();
 ev = document.createElement('video'); ev.src = v.src; ev.playsInline = true; ev.muted = true;
 ev.style.cssText = 'position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));width:200px;max-height:200px;border-radius:12px;z-index:45;box-shadow:0 8px 30px rgba(0,0,0,.4);pointer-events:none;background:#000'; document.body.append(ev);
 await new Promise((r, j) => { ev.onloadedmetadata = r; ev.onerror = () => j(new Error('Could not open the video for export.')); ev.load() });
-const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, 1920 / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
+const recMaxDim = (isMobileDevice && (ev.duration || 0) > 180) ? 960 : 1920;
+const recVbps = (isMobileDevice && (ev.duration || 0) > 180) ? 4e6 : 8e6;
+const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, recMaxDim / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
 const burnSubsEl = $('burnSubs');
 const burnSubsRec = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
 if (burnSubsRec) await ensureKhmerFontReady();
@@ -2052,11 +2263,12 @@ paint();
 const dest = ac.createMediaStreamDestination();
 const mbuf = ac.createBuffer(mixed.numberOfChannels, mixed.length, mixed.sampleRate);
 for (let ch = 0; ch < mixed.numberOfChannels; ch++) mbuf.getChannelData(ch).set(mixed.getChannelData(ch));
+mixed = null; mixedRef.buf = null;
 const cs = cv.captureStream(30), vt = cs.getVideoTracks()[0];
 let lastP = 0; const frame = () => { paint(); lastP = performance.now(); if (vt && typeof vt.requestFrame === 'function') try { vt.requestFrame() } catch (_) { } };
 const stream = new MediaStream([vt, ...dest.stream.getAudioTracks()]);
 try {
-rec = new MediaRecorder(stream, { mimeType: mime0, videoBitsPerSecond: 10e6, audioBitsPerSecond: 128000 });
+rec = new MediaRecorder(stream, { mimeType: mime0, videoBitsPerSecond: recVbps, audioBitsPerSecond: 128000 });
 } catch (_) {
 rec = new MediaRecorder(stream, { mimeType: mime0 });
 }
