@@ -3961,9 +3961,9 @@ function handleVipCodeActivation(code) {
     return;
   }
 
-  // Plan 3 months ($14.99)
-  if (clean === 'VIP1499' || clean === '1499' || clean === 'VIP-1499') {
-    saveSubscription('3_months', 'កញ្ចប់ ៣ ខែ ($14.99)', '14.99', 3, 'PROMO_1499_' + Date.now(), 'VIP_PROMO');
+  // Plan 3 months ($11.99)
+  if (clean === 'VIP1199' || clean === '1199' || clean === 'VIP-1199' || clean === 'VIP1499' || clean === '1499' || clean === 'VIP-1499') {
+    saveSubscription('3_months', 'កញ្ចប់ ៣ ខែ ($11.99)', '11.99', 3, 'PROMO_1199_' + Date.now(), 'VIP_PROMO');
     try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
     closePaywallModal();
     try { confetti(); } catch (_) {}
@@ -4011,7 +4011,7 @@ function checkUrlPaymentCallback() {
     if (restorePlan) {
       if (restorePlan === '1m' || restorePlan === '1_month' || restorePlan === '600') handleVipCodeActivation('VIP600');
       else if (restorePlan === '2m' || restorePlan === '2_months' || restorePlan === '899') handleVipCodeActivation('VIP899');
-      else if (restorePlan === '3m' || restorePlan === '3_months' || restorePlan === '1499') handleVipCodeActivation('VIP1499');
+      else if (restorePlan === '3m' || restorePlan === '3_months' || restorePlan === '1199' || restorePlan === '1499') handleVipCodeActivation('VIP1199');
       else if (restorePlan === '1y' || restorePlan === '12m' || restorePlan === 'master' || restorePlan === 'pro') handleVipCodeActivation('TOLA-VIP-PRO');
       window.history.replaceState({}, document.title, window.location.pathname);
       return;
@@ -4021,7 +4021,7 @@ function checkUrlPaymentCallback() {
       const tranId = params.get('tran_id') || ('TOLA_RETURN_' + Date.now());
       const months = parseInt(params.get('months') || '2', 10);
       const planTitle = months === 1 ? 'កញ្ចប់ ១ ខែ' : months === 3 ? 'កញ្ចប់ ៣ ខែ' : 'កញ្ចប់ ២ ខែ';
-      const amount = months === 1 ? '6.00' : months === 3 ? '14.99' : '8.99';
+      const amount = months === 1 ? '6.00' : months === 3 ? '11.99' : '8.99';
       saveSubscription(months + '_months', planTitle, amount, months, tranId, 'ABA_PAYWAY_REDIRECT');
       try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
       try { confetti(); } catch (_) {}
