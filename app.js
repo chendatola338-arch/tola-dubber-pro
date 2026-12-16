@@ -2656,21 +2656,22 @@ async function listenNisay(resumed) {
     transcribePrompt = 'ドラマの対話を正確に文字起こしし、BGMや泣き声は無視してください。';
   }
 
-  // Direct CORS-enabled endpoint FIRST for lowest latency; Cloudflare Worker proxy as instant failover
+  // Primary: nisay-transcribe (direct + CF worker proxy), Backup: gemini-4-hydrogen-stt (verified healthy; avoid broken nisay-n3-transcriber)
   const endpoints = [
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe' },
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-n3-transcriber' },
-    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'nisay-transcribe' }
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe', timeout: 45000 },
+    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'nisay-transcribe', timeout: 45000 },
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'gemini-4-hydrogen-stt', timeout: 45000 },
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe', timeout: 55000 }
   ];
 
   let lastServerErr = '';
   let serverErrorCount = 0;
 
-  async function transcribeOneChunk(chunkFile) {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const ep = endpoints[(attempt - 1) % endpoints.length];
+  async function transcribeOneChunk(chunkFile, partLabel) {
+    for (let attempt = 1; attempt <= endpoints.length; attempt++) {
+      const ep = endpoints[attempt - 1];
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 24000);
+      const timeoutId = setTimeout(() => controller.abort(), ep.timeout || 45000);
       try {
         const form = new FormData();
         form.append('file', chunkFile, chunkFile.name || 'audio.wav');
@@ -2700,9 +2701,11 @@ async function listenNisay(resumed) {
           const errData = await resp.json().catch(() => ({}));
           const errMsg = errData.error?.message || ('Server ' + resp.status + ' Unavailable');
           lastServerErr = errMsg;
-          blog('⚠ NISAY Transcribe (' + resp.status + '), fast failover ' + attempt + '/3...', 'w');
-          if (attempt < 3) {
-            await sleep(450 * attempt);
+          if (attempt >= 2 && attempt < endpoints.length) {
+            blog('↻ ' + (partLabel || 'Audio') + ': switching to backup server (' + ep.model + ' ' + resp.status + ')…', 'w');
+          }
+          if (attempt < endpoints.length) {
+            await sleep(700 * attempt);
             continue;
           }
           return null;
@@ -2710,8 +2713,8 @@ async function listenNisay(resumed) {
         if (!resp.ok) {
           const errText = await resp.text().catch(() => '');
           lastServerErr = 'HTTP ' + resp.status + ': ' + errText.slice(0, 100);
-          if (attempt < 3) {
-            await sleep(400 * attempt);
+          if (attempt < endpoints.length) {
+            await sleep(500 * attempt);
             continue;
           }
           return null;
@@ -2725,8 +2728,9 @@ async function listenNisay(resumed) {
         return segs;
       } catch (err) {
         clearTimeout(timeoutId);
-        lastServerErr = err.message || String(err);
-        if (attempt < 3) await sleep(400 * attempt);
+        if (String(err.message || '').includes('403 Forbidden')) throw err;
+        lastServerErr = err.name === 'AbortError' ? 'Request timeout' : (err.message || String(err));
+        if (attempt < endpoints.length) await sleep(600 * attempt);
       }
     }
     return null;
@@ -2735,14 +2739,15 @@ async function listenNisay(resumed) {
   const allCues = [];
   if (a && a.total > 0) {
     const totalChunks = a.total;
-    const CHUNK_CONC = Math.min(6, totalChunks);
+    const CHUNK_CONC = Math.min(3, totalChunks);
     log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' parallel streams)…');
 
     const pcmChunks = new Array(totalChunks);
+    const chunkFiles = new Array(totalChunks);
     const chunkResults = new Array(totalChunks);
     let chunksDone = 0;
 
-    // Pipelined producer-consumer: decode chunk k and immediately fire transcription without waiting for whole video!
+    // Pipelined producer-consumer: decode chunk k and fire transcription with gentle concurrency (3 streams) to avoid gateway 502s
     let nextExtractIdx = 0;
     const extractNext = async () => {
       const k = nextExtractIdx++;
@@ -2751,34 +2756,79 @@ async function listenNisay(resumed) {
       return k;
     };
 
-    await Promise.all(Array.from({ length: CHUNK_CONC }, async () => {
+    const isSilentPcm = (pcm) => {
+      if (!pcm || !pcm.length) return true;
+      let maxAbs = 0;
+      for (let i = 0; i < pcm.length; i += 8) {
+        const vAbs = Math.abs(pcm[i]);
+        if (vAbs > maxAbs) {
+          maxAbs = vAbs;
+          if (maxAbs >= 0.004) return false;
+        }
+      }
+      return maxAbs < 0.004;
+    };
+
+    await Promise.all(Array.from({ length: CHUNK_CONC }, async (_, workerIdx) => {
+      if (workerIdx > 0) await sleep(150 * workerIdx);
       while (true) {
         const k = await extractNext();
         if (k === -1) break;
         const chunkPcm = pcmChunks[k];
         const chunkOffsetSec = k * a.CHs;
-        const wavBuf = wav(chunkPcm, 16000);
-        const chunkFile = new File([wavBuf], `part_${k + 1}.wav`, { type: 'audio/wav' });
-
         const startMin = Math.floor(chunkOffsetSec / 60) + ':' + String(Math.floor(chunkOffsetSec % 60)).padStart(2, '0');
         const endMin = Math.floor((chunkOffsetSec + a.CHs) / 60) + ':' + String(Math.floor((chunkOffsetSec + a.CHs) % 60)).padStart(2, '0');
+        const partLabel = `Part ${k + 1}/${totalChunks}`;
 
-        const rawSegments = await transcribeOneChunk(chunkFile);
-        chunkResults[k] = rawSegments;
-        chunksDone++;
-
-        const pct = 14 + Math.round((chunksDone / totalChunks) * 31);
-        setProgress(pct, `Transcribing parts (${chunksDone}/${totalChunks} done)...`, 'NISAY Transcribing');
-        if (rawSegments === null) {
-          serverErrorCount++;
-          blog(`⚠ Part ${k + 1}/${totalChunks} (${startMin} - ${endMin}): Server Unavailable (${lastServerErr || '503'})`, 'w');
-        } else if (rawSegments.length) {
-          blog(`✓ Part ${k + 1}/${totalChunks} (${startMin} - ${endMin}): detected ${rawSegments.length} speech cues`, 'k');
+        let rawSegments = null;
+        if (isSilentPcm(chunkPcm)) {
+          rawSegments = [];
         } else {
-          blog(`✓ Part ${k + 1}/${totalChunks} (${startMin} - ${endMin}): no dialogue (BGM / music / silence)`, 'w');
+          const wavBuf = wav(chunkPcm, 16000);
+          const chunkFile = new File([wavBuf], `part_${k + 1}.wav`, { type: 'audio/wav' });
+          chunkFiles[k] = chunkFile;
+          rawSegments = await transcribeOneChunk(chunkFile, partLabel);
+        }
+
+        chunkResults[k] = rawSegments;
+        if (rawSegments !== null) {
+          chunksDone++;
+          chunkFiles[k] = null;
+          const pct = 14 + Math.round((chunksDone / totalChunks) * 31);
+          setProgress(pct, `Transcribing parts (${chunksDone}/${totalChunks} done)...`, 'NISAY Transcribing');
+          if (rawSegments.length) {
+            blog(`✓ ${partLabel} (${startMin} - ${endMin}): detected ${rawSegments.length} speech cues`, 'k');
+          } else {
+            blog(`✓ ${partLabel} (${startMin} - ${endMin}): no dialogue (BGM / music / silence)`, 'w');
+          }
         }
       }
     }));
+
+    // Sequential rescue pass for any failed part so no middle scene is ever lost
+    for (let k = 0; k < totalChunks; k++) {
+      if (chunkResults[k] === null && chunkFiles[k]) {
+        const chunkOffsetSec = k * a.CHs;
+        const startMin = Math.floor(chunkOffsetSec / 60) + ':' + String(Math.floor(chunkOffsetSec % 60)).padStart(2, '0');
+        const endMin = Math.floor((chunkOffsetSec + a.CHs) / 60) + ':' + String(Math.floor((chunkOffsetSec + a.CHs) % 60)).padStart(2, '0');
+        const partLabel = `Part ${k + 1}/${totalChunks}`;
+        await sleep(1000);
+        const rescued = await transcribeOneChunk(chunkFiles[k], partLabel);
+        chunkFiles[k] = null;
+        chunkResults[k] = rescued;
+        chunksDone++;
+        const pct = 14 + Math.round((chunksDone / totalChunks) * 31);
+        setProgress(pct, `Transcribing parts (${chunksDone}/${totalChunks} done)...`, 'NISAY Transcribing');
+        if (rescued === null) {
+          serverErrorCount++;
+          blog(`⚠ ${partLabel} (${startMin} - ${endMin}): Server Unavailable (${lastServerErr || '502/503'})`, 'w');
+        } else if (rescued.length) {
+          blog(`✓ ${partLabel} (${startMin} - ${endMin}): detected ${rescued.length} speech cues`, 'k');
+        } else {
+          blog(`✓ ${partLabel} (${startMin} - ${endMin}): no dialogue (BGM / music / silence)`, 'w');
+        }
+      }
+    }
 
     // Merge decoded PCM chunks cleanly for acoustic F0 pitch lookup
     const totalLen = pcmChunks.reduce((acc, c) => acc + (c ? c.length : 0), 0);
@@ -2812,7 +2862,9 @@ async function listenNisay(resumed) {
           }
         }
 
-        const defaultG = acousticGender || 'm';
+        const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
+        const segGender = segTag.includes('female') ? 'f' : segTag.includes('male') ? 'm' : '';
+        const defaultG = segGender || acousticGender || 'm';
         const spk = seg.speaker || (defaultG === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)');
 
         allCues.push({
@@ -3073,10 +3125,10 @@ async function translateNisay() {
     // 2) Cloudflare Worker proxy fallback
     // 3) Legacy /v1/translate fallback
     const routes = [
-      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 14000 },
-      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-low', timeout: 14000 },
-      { type: 'chat', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey), useAuth: false, model: 'gemini-4-hydrogen-translate', timeout: 15000 },
-      { type: 'translate', url: 'https://api.nisay.store/v1/translate', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 18000 }
+      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 22000 },
+      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-low', timeout: 22000 },
+      { type: 'chat', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey), useAuth: false, model: 'gemini-4-hydrogen-translate', timeout: 24000 },
+      { type: 'translate', url: 'https://api.nisay.store/v1/translate', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 24000 }
     ];
 
     for (let attempt = 1; attempt <= routes.length; attempt++) {
