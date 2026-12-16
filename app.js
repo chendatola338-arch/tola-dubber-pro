@@ -1703,7 +1703,7 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
     }
     let worker = null;
     try {
-      worker = new Worker('./export-worker.js?v=worker_streamcopy_v67', { type: 'module' });
+      worker = new Worker('./export-worker.js?v=ios_oom_fix_v68', { type: 'module' });
     } catch (err) {
       reject(new Error('WORKER_UNAVAILABLE'));
       return;
@@ -1916,7 +1916,9 @@ let voice = await _0x1264(await _0x1297(), ev0dur(), targetSr);
 const voiceFloat32 = new Float32Array(voice.getChannelData(0));
 const voiceSr = voice.sampleRate;
 voice = null;
-// Free cached AudioBuffers on main thread immediately to minimize RAM on 4GB-6GB Android devices
+// Free cached AudioBuffers & transcription PCM on main thread immediately so Safari/Android stays well below RAM limits
+_cachedPcm = null;
+if (typeof _ttsAudioCache !== 'undefined' && _ttsAudioCache && _ttsAudioCache.size > 40) _ttsAudioCache.clear();
 segs.forEach(s => { s.buf = null; s.fit = null; });
 _0x1495(10);
 

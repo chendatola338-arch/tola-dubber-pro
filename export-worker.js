@@ -283,10 +283,91 @@ function mixWavFileIntoStereo(c0, c1, len, targetSr, wavBytes, gainAt) {
   mixChunkIntoStereo(c0, c1, len, targetSr, b0, b1, bSr, bLen, 0, gainAt);
 }
 
+function readAndUnlinkInChunks(core, path, mime) {
+  const CHUNK = 8 * 1024 * 1024;
+  const st = core.FS.stat(path);
+  const size = st ? st.size : 0;
+  const parts = [];
+  const fd = core.FS.open(path, 'r');
+  try {
+    let off = 0;
+    while (off < size) {
+      const n = Math.min(CHUNK, size - off);
+      const buf = new Uint8Array(n);
+      core.FS.read(fd, buf, 0, n, off);
+      parts.push(buf);
+      off += n;
+    }
+  } finally {
+    try { core.FS.close(fd); } catch (_) {}
+    try { core.FS.unlink(path); } catch (_) {}
+  }
+  return new Blob(parts, { type: mime });
+}
+
+async function encodeAudioOnlyAacWithFFmpeg(c0, c1, len, sr, fileForOrigDecode, vGain, isBgmActive, speechWindows) {
+  postProgress(26, 'Loading AAC audio encoder…');
+  const core = await loadFFmpegCore();
+  try { core.FS.mkdir('/work'); } catch (_) {}
+  try { core.FS.mkdir('/tmp'); } catch (_) {}
+
+  try {
+    if (fileForOrigDecode && vGain > 0.001) {
+      const safeFile = new File([fileForOrigDecode], 'input_video.mp4', { type: fileForOrigDecode.type || 'video/mp4' });
+      try { core.FS.unmount('/work'); } catch (_) {}
+      core.FS.mount(core.FS.filesystems.WORKERFS, { files: [safeFile] }, '/work');
+      postProgress(30, 'Extracting original BGM track…');
+      core.reset();
+      core.exec('-i', '/work/input_video.mp4', '-vn', '-ac', '2', '-ar', String(sr), '-c:a', 'pcm_s16le', '/tmp/orig.wav');
+      try {
+        const origWav = core.FS.readFile('/tmp/orig.wav');
+        core.FS.unlink('/tmp/orig.wav');
+        if (origWav && origWav.byteLength > 44) {
+          mixWavFileIntoStereo(c0, c1, len, sr, origWav, makeDuckLookup(isBgmActive ? speechWindows : [], vGain));
+        }
+      } catch (_) {}
+      try { core.FS.unmount('/work'); } catch (_) {}
+    }
+
+    postProgress(36, 'Encoding 192kbps stereo AAC audio…');
+    const wavBytes = encodeStereoWavBytes(c0, c1, len, sr);
+    c0 = null;
+    c1 = null;
+    core.FS.writeFile('/tmp/mixed.wav', wavBytes);
+
+    core.reset();
+    const code = core.exec(
+      '-i', '/tmp/mixed.wav',
+      '-vn',
+      '-c:a', 'aac',
+      '-b:a', '192k',
+      '-ar', String(sr),
+      '-ac', '2',
+      '-movflags', '+faststart',
+      '/tmp/audio.mp4'
+    );
+    try { core.FS.unlink('/tmp/mixed.wav'); } catch (_) {}
+    if (code !== 0) throw new Error('FFmpeg AAC audio encode failed (' + code + ')');
+
+    const audioBlob = readAndUnlinkInChunks(core, '/tmp/audio.mp4', 'audio/mp4');
+    return audioBlob;
+  } finally {
+    c0 = null;
+    c1 = null;
+    try { core.FS.unlink('/tmp/orig.wav'); } catch (_) {}
+    try { core.FS.unlink('/tmp/mixed.wav'); } catch (_) {}
+    try { core.FS.unlink('/tmp/audio.mp4'); } catch (_) {}
+    try { core.FS.unmount('/work'); } catch (_) {}
+    // Allow Safari/Android to reclaim the WASM instance heap before Mediabunny muxing begins
+    _ffCorePromise = null;
+  }
+}
+
 async function runMediabunnyStreamCopy(m, aacCfg, job) {
   const { file, durHint, vGain, isBgmActive, speechWindows } = job;
   let { voicePcm, voiceSampleRate } = job;
   const input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS });
+  let audioInput = null;
   let c0 = null, c1 = null;
   try {
     const track = await input.getPrimaryVideoTrack();
@@ -304,38 +385,55 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
     if (!decCfg) throw new Error('NEEDS_FFMPEG: missing decoder config');
 
     postProgress(14, 'Mixing Khmer voice & Smart BGM (192kbps AAC)…');
-    const sr = aacCfg.sr;
+    const sr = aacCfg ? aacCfg.sr : 44100;
     const base = buildStereoBaseFromVoice(voicePcm, voiceSampleRate, dur, sr);
     c0 = base.c0;
     c1 = base.c1;
     const len = base.len;
 
+    let needFFmpegOrigDecode = false;
     if (vGain > 0.001) {
       const atrk = await input.getPrimaryAudioTrack();
       if (atrk) {
-        if (!(await atrk.canDecode()) || !m.AudioBufferSink) {
-          throw new Error('NEEDS_FFMPEG: audio track requires FFmpeg decode');
-        }
-        const asink = new m.AudioBufferSink(atrk);
-        const gainAt = makeDuckLookup(isBgmActive ? speechWindows : [], vGain);
-        let lastAudioPct = 14;
-        for await (const item of asink.buffers()) {
-          const b = item.buffer;
-          const bCh = b.numberOfChannels;
-          const b0 = b.getChannelData(0);
-          const b1 = bCh > 1 ? b.getChannelData(1) : b0;
-          mixChunkIntoStereo(c0, c1, len, sr, b0, b1, b.sampleRate, b.length, item.timestamp, gainAt);
-          const ap = Math.min(24, 14 + Math.round((item.timestamp / dur) * 10));
-          if (ap > lastAudioPct) {
-            lastAudioPct = ap;
-            postProgress(ap, 'Mixing original BGM audio… ' + ap + '%');
+        if ((await atrk.canDecode()) && m.AudioBufferSink) {
+          const asink = new m.AudioBufferSink(atrk);
+          const gainAt = makeDuckLookup(isBgmActive ? speechWindows : [], vGain);
+          let lastAudioPct = 14;
+          for await (const item of asink.buffers()) {
+            const b = item.buffer;
+            const bCh = b.numberOfChannels;
+            const b0 = b.getChannelData(0);
+            const b1 = bCh > 1 ? b.getChannelData(1) : b0;
+            mixChunkIntoStereo(c0, c1, len, sr, b0, b1, b.sampleRate, b.length, item.timestamp, gainAt);
+            const ap = Math.min(24, 14 + Math.round((item.timestamp / dur) * 10));
+            if (ap > lastAudioPct) {
+              lastAudioPct = ap;
+              postProgress(ap, 'Mixing original BGM audio… ' + ap + '%');
+            }
           }
+        } else if (!aacCfg) {
+          needFFmpegOrigDecode = true;
+        } else {
+          throw new Error('NEEDS_FFMPEG: audio track requires FFmpeg decode');
         }
       }
     }
 
-    postProgress(25, 'Direct video stream copy (0% re-encoding)…');
-    postLog('Exporting MP4 via Web Worker: 100% lossless video copy + AAC ' + Math.round(aacCfg.bitrate / 1000) + 'k audio…');
+    // Hybrid zero-OOM path for iOS Safari / browsers missing WebCodecs AudioEncoder:
+    // Encode ONLY the tiny ~4MB AAC audio track in FFmpeg, free WASM, then remux video+audio packets with Mediabunny PagedTarget!
+    let preEncodedAacBlob = null;
+    if (!aacCfg) {
+      preEncodedAacBlob = await encodeAudioOnlyAacWithFFmpeg(
+        c0, c1, len, sr,
+        needFFmpegOrigDecode ? file : null,
+        vGain, isBgmActive, speechWindows
+      );
+      c0 = null;
+      c1 = null;
+    }
+
+    postProgress(42, 'Direct video stream copy (0% re-encoding)…');
+    postLog('Exporting MP4 via Web Worker: 100% lossless video copy + AAC ' + (aacCfg ? Math.round(aacCfg.bitrate / 1000) : 192) + 'k audio…');
 
     const t0 = performance.now();
     const usePagedOut = !!(m.StreamTarget && typeof WritableStream !== 'undefined' && (file.size > 20 * 1024 * 1024 || dur > 60));
@@ -345,14 +443,39 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
 
     const vsrc = new m.EncodedVideoPacketSource(track.codec);
     out.addVideoTrack(vsrc, { rotation: track.rotation || 0 });
-    const asrc = new m.AudioSampleSource({ codec: 'aac', bitrate: aacCfg.bitrate });
-    out.addAudioTrack(asrc);
-    await out.start();
 
-    const feeder = createSampleFeeder(m, asrc, c0, c1, len, sr);
+    let asrc = null;
+    let feeder = null;
+    let aIter = null;
+    let aMeta = null;
+    let aPkt = null;
+    let aPktsCount = 0;
+
+    if (preEncodedAacBlob) {
+      audioInput = new m.Input({ source: new m.BlobSource(preEncodedAacBlob), formats: m.ALL_FORMATS });
+      const aTrack = await audioInput.getPrimaryAudioTrack();
+      if (!aTrack) throw new Error('Encoded AAC track missing');
+      const aDecCfg = await aTrack.getDecoderConfig();
+      asrc = new m.EncodedAudioPacketSource(aTrack.codec);
+      out.addAudioTrack(asrc);
+      aMeta = aDecCfg ? { decoderConfig: aDecCfg } : undefined;
+      const aSink = new m.EncodedPacketSink(aTrack);
+      aIter = aSink.packets()[Symbol.asyncIterator]();
+      const firstA = await aIter.next();
+      aPkt = firstA && !firstA.done ? firstA.value : null;
+    } else {
+      asrc = new m.AudioSampleSource({ codec: 'aac', bitrate: aacCfg.bitrate });
+      out.addAudioTrack(asrc);
+    }
+
+    await out.start();
+    if (!preEncodedAacBlob) {
+      feeder = createSampleFeeder(m, asrc, c0, c1, len, sr);
+    }
+
     const psink = new m.EncodedPacketSink(track);
     const meta = { decoderConfig: decCfg };
-    let pkts = 0, shift = 0, lastPct = 25, prevGopMax = 0, maxSeen = 0;
+    let pkts = 0, shift = 0, lastPct = 42, prevGopMax = 0, maxSeen = 0;
 
     for await (const pkt of psink.packets()) {
       if (pkts === 0 && pkt.timestamp < 0) shift = -pkt.timestamp;
@@ -365,8 +488,19 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
       const p2 = needClone ? pkt.clone({ timestamp: ts, duration: d }) : pkt;
       await vsrc.add(p2, pkts === 0 ? meta : undefined);
       pkts++;
-      if (pkts % 90 === 0) await feeder.feedUpTo(ts);
-      const pct = Math.min(95, Math.max(25, Math.round(25 + (ts / dur) * 70)));
+
+      if (aIter) {
+        while (aPkt && aPkt.timestamp <= ts + 0.5) {
+          await asrc.add(aPkt, aPktsCount === 0 ? aMeta : undefined);
+          aPktsCount++;
+          const nxt = await aIter.next();
+          aPkt = nxt && !nxt.done ? nxt.value : null;
+        }
+      } else if (pkts % 90 === 0) {
+        await feeder.feedUpTo(ts);
+      }
+
+      const pct = Math.min(95, Math.max(42, Math.round(42 + (ts / dur) * 53)));
       if (pct !== lastPct) {
         lastPct = pct;
         postProgress(pct, 'Copying original video frames… ' + pct + '%');
@@ -375,8 +509,18 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
 
     if (!pkts) throw new Error('No video packets found');
     vsrc.close();
-    postProgress(97, 'Encoding remaining stereo AAC audio…');
-    await feeder.flushRest();
+    postProgress(97, 'Finalizing stereo AAC audio…');
+    if (aIter) {
+      while (aPkt) {
+        await asrc.add(aPkt, aPktsCount === 0 ? aMeta : undefined);
+        aPktsCount++;
+        const nxt = await aIter.next();
+        aPkt = nxt && !nxt.done ? nxt.value : null;
+      }
+      preEncodedAacBlob = null;
+    } else {
+      await feeder.flushRest();
+    }
     asrc.close();
     c0 = null;
     c1 = null;
@@ -387,11 +531,12 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
     if (!paged && out.target) out.target.buffer = null;
 
     postProgress(100, 'Export complete!');
-    postLog('✓ Direct MP4 export complete: ' + pkts + ' original video packets copied + AAC ' + Math.round(aacCfg.bitrate / 1000) + 'k in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's.', 'k');
+    postLog('✓ Direct MP4 export complete: ' + pkts + ' original video packets copied + AAC ' + (aacCfg ? Math.round(aacCfg.bitrate / 1000) : 192) + 'k in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's.', 'k');
     return { blob: outBlob, dur, ext: 'mp4', pkts };
   } finally {
     c0 = null;
     c1 = null;
+    try { if (audioInput) audioInput.dispose(); } catch (_) {}
     try { input.dispose(); } catch (_) {}
   }
 }
@@ -494,9 +639,12 @@ async function runFFmpegStreamCopy(job) {
       }
     }
 
+    try { core.FS.unlink('/tmp/mixed.wav'); } catch (_) {}
+    try { core.FS.unmount('/work'); } catch (_) {}
+
     postProgress(98, 'Packaging video file…');
-    const outData = core.FS.readFile(outPath);
-    const outBlob = new Blob([outData], { type: outMime });
+    const outBlob = readAndUnlinkInChunks(core, outPath, outMime);
+    _ffCorePromise = null;
     postProgress(100, 'Export complete!');
     postLog('✓ FFmpeg lossless export complete (-c:v copy -c:a aac -b:a 192k) in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's.', 'k');
     return { blob: outBlob, dur, ext: outExt };
@@ -517,17 +665,16 @@ self.onmessage = async (e) => {
     postProgress(10, 'Initializing fast MP4 export worker…');
     const aacCfg = await detectWorkerAacSupport();
     let result = null;
-    if (aacCfg) {
-      try {
-        const m = await loadMediabunny();
-        result = await runMediabunnyStreamCopy(m, aacCfg, job);
-      } catch (err) {
-        const msg = String(err && err.message || err);
-        if (!msg.startsWith('NEEDS_FFMPEG:') && !msg.includes('codec')) {
-          postLog('↻ Mediabunny remux notice (' + msg + ') — switching to FFmpeg stream copy…', 'w');
-        }
-        result = null;
+    try {
+      const m = await loadMediabunny();
+      // Runs BOTH pure WebCodecs (when aacCfg != null) AND Hybrid FFmpeg-audio + Mediabunny PagedTarget (for iOS Safari!)
+      result = await runMediabunnyStreamCopy(m, aacCfg, job);
+    } catch (err) {
+      const msg = String(err && err.message || err);
+      if (!msg.startsWith('NEEDS_FFMPEG:') && !msg.includes('codec')) {
+        postLog('↻ Mediabunny remux notice (' + msg + ') — switching to FFmpeg stream copy…', 'w');
       }
+      result = null;
     }
     if (!result) {
       result = await runFFmpegStreamCopy(job);
