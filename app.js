@@ -1209,11 +1209,9 @@ function updateSpeechWindows() {
     _speechWindowsKey = '';
     return;
   }
-  // Pre-roll: 0.35s (350ms) before Chinese speech to completely silence initial speech onset, breaths & consonants
-  // Post-roll: 0.25s (250ms) after Chinese speech to silence trailing vocal release & echoes
-  // Only duck during actual Chinese speech cues so BGM & SFX play loud & clear during all pauses and scenes!
-  const preRoll = 0.35;
-  const postRoll = 0.25;
+  // Pre-roll 0.50s & Post-roll 0.50s + cover full Khmer TTS clip duration so Chinese dialogue NEVER leaks through
+  const preRoll = 0.50;
+  const postRoll = 0.50;
 
   const valid = segs.filter(s => s && s.km && s.km.trim() && !s.skip);
   if (!valid.length) {
@@ -1223,9 +1221,11 @@ function updateSpeechWindows() {
   }
 
   const raw = valid.map(s => {
-    const st = Math.max(0, (Number(s.t) || 0) - preRoll);
-    const cueEnd = (Number(s.e) > s.t) ? Number(s.e) : ((Number(s.t) || 0) + 1.2);
-    const en = cueEnd + postRoll;
+    const t0 = Number(s.t) || 0;
+    const st = Math.max(0, t0 - preRoll);
+    const cueEnd = (Number(s.e) > t0) ? Number(s.e) : (t0 + 1.4);
+    const ttsEnd = (Number(s.dur) > 0) ? (t0 + Number(s.dur)) : cueEnd;
+    const en = Math.max(cueEnd, ttsEnd) + postRoll;
     return { start: st, end: en };
   }).sort((a, b) => a.start - b.start);
 
@@ -1233,8 +1233,8 @@ function updateSpeechWindows() {
   let cur = { start: raw[0].start, end: raw[0].end };
   for (let i = 1; i < raw.length; i++) {
     const next = raw[i];
-    // Only bridge if cues actually touch or overlap (within 60ms)
-    if (next.start <= cur.end + 0.06) {
+    // Bridge pauses up to 1.15s so brief interjections/breaths between rapid lines don't leak Chinese voice
+    if (next.start <= cur.end + 1.15) {
       cur.end = Math.max(cur.end, next.end);
     } else {
       merged.push(cur);
@@ -1243,7 +1243,7 @@ function updateSpeechWindows() {
   }
   merged.push(cur);
   _speechWindows = merged;
-  _speechWindowsKey = segs.length + '_' + (segs[0] ? segs[0].t : 0) + '_' + (segs[segs.length - 1] ? segs[segs.length - 1].t : 0);
+  _speechWindowsKey = segs.length + '_' + (segs[0] ? segs[0].t : 0) + '_' + (segs[segs.length - 1] ? segs[segs.length - 1].t : 0) + '_' + valid.reduce((a, x) => a + (x.dur || 0), 0).toFixed(1);
 }
 
 function applyBgmVolume(targetGain, isSmooth = true) {
@@ -1266,9 +1266,9 @@ function applyBgmVolume(targetGain, isSmooth = true) {
       _currentGainTarget = targetGain;
       const now = ctx.currentTime;
       if (isSmooth) {
-        // Linear ramp: 30ms instant fade down to silence (0 Chinese vocals heard), 160ms fade up to full BGM
+        // Fast 15ms fade down to 0 (no Chinese voice bleed), smooth 180ms fade up for pure BGM
         const isDucking = targetGain < 0.05;
-        const rampDuration = isDucking ? 0.03 : 0.16;
+        const rampDuration = isDucking ? 0.015 : 0.18;
         const currentVal = _bgmGainNode.gain.value;
         _bgmGainNode.gain.cancelScheduledValues(now);
         _bgmGainNode.gain.setValueAtTime(currentVal, now);
@@ -1286,6 +1286,27 @@ function applyBgmVolume(targetGain, isSmooth = true) {
   }
 }
 
+function syncReplayBgmGain(isSmooth = true) {
+  const bgmEl = $('bgmMode');
+  const isBgmActive = bgmEl ? bgmEl.checked : true;
+  const userVol = (+$('vol').value || 0) / 100;
+  if (isBgmActive && userVol > 0.01) {
+    const validSum = segs.reduce((a, x) => a + (x && x.dur ? x.dur : 0), 0).toFixed(1);
+    const currentKey = segs.length + '_' + (segs[0] ? segs[0].t : 0) + '_' + (segs[segs.length - 1] ? segs[segs.length - 1].t : 0) + '_' + validSum;
+    if (!_speechWindows.length || _speechWindowsKey !== currentKey) {
+      updateSpeechWindows();
+    }
+    const c = v ? v.currentTime : 0;
+    const inSpeech = _speechWindows.some(w => c >= w.start && c <= w.end)
+      || (Array.isArray(plan) && plan.some(p => p && p.b && c >= p.st - 0.20 && c <= p.st + p.b.duration + 0.25));
+    applyBgmVolume(inSpeech ? 0 : userVol, isSmooth);
+  } else if (!isBgmActive) {
+    applyBgmVolume(userVol, false);
+  } else {
+    applyBgmVolume(0, false);
+  }
+}
+
 function tick() {
 if (!dubbing || !segs.length || !segs[0].km || v.paused || v.seeking || v.ended) return;
 const c = v.currentTime; let cur = '';
@@ -1296,24 +1317,7 @@ if (!s.audio && c >= s.t && c < s.t + 1.5 && !spoken.has(i)) { spoken.add(i); sa
 }
 if (_0x1484 !== cur) { _0x1484 = cur; $('cap').textContent = cur }
 
-// Smart BGM Mode: Silky-smooth ducking without choppiness or Chinese vocal bleed-through
-const bgmEl = $('bgmMode');
-const isBgmActive = bgmEl ? bgmEl.checked : true;
-const userVol = (+$('vol').value || 0) / 100;
-
-if (isBgmActive && userVol > 0.01) {
-  const currentKey = segs.length + '_' + (segs[0] ? segs[0].t : 0) + '_' + (segs[segs.length - 1] ? segs[segs.length - 1].t : 0);
-  if (!_speechWindows.length || _speechWindowsKey !== currentKey) {
-    updateSpeechWindows();
-  }
-  const inSpeech = _speechWindows.some(w => c >= w.start && c <= w.end);
-  const targetGain = inSpeech ? 0 : userVol;
-  applyBgmVolume(targetGain, true);
-} else if (!isBgmActive) {
-  applyBgmVolume(userVol, false);
-} else {
-  applyBgmVolume(0, false);
-}
+syncReplayBgmGain(true);
 
 const ctx = _mac();
 if (ctx.state === 'suspended') {
@@ -1350,11 +1354,13 @@ try { speechSynthesis.resume() } catch (_) { }
 _0x1220();
 v.muted = false;
 _currentGainTarget = -1;
-const userVol = (+$('vol').value || 0) / 100;
-applyBgmVolume(userVol, false);
 if (segs.length && segs[0].km && !$('resCard').hidden) {
 dubbing = true;
 if (v.currentTime < 0.05) spoken = new Set();
+syncReplayBgmGain(false);
+} else {
+const userVol = (+$('vol').value || 0) / 100;
+applyBgmVolume(userVol, false);
 }
 played = new Set();
 });
@@ -2576,34 +2582,40 @@ let _cachedPcm = null;
 
 function detectPitchF0(pcm, sampleRate = 16000) {
   if (!pcm || pcm.length < 512) return 0;
-  // Analyze middle window (max ~0.55s = 8800 samples) for instant O(1) pitch detection on mobile
-  const maxSamples = 8800;
+  // Analyze up to 1.2s from middle of utterance for stable multi-frame F0 pitch detection
+  const maxSamples = 19200;
   const startOff = pcm.length > maxSamples ? Math.floor((pcm.length - maxSamples) / 2) : 0;
-  const view = pcm.length > maxSamples ? pcm.subarray(startOff, startOff + maxSamples) : pcm;
+  const rawView = pcm.length > maxSamples ? pcm.subarray(startOff, startOff + maxSamples) : pcm;
+
+  // 1st-order pre-emphasis suppresses low-frequency BGM drums/rumble & prevents octave-halving (220Hz -> 110Hz)
+  const view = new Float32Array(rawView.length);
+  view[0] = rawView[0];
+  for (let i = 1; i < rawView.length; i++) {
+    view[i] = rawView[i] - 0.93 * rawView[i - 1];
+  }
 
   const winSize = 400; // 25ms window
-  const hopSize = 512; // 32ms hop
-  const minLag = Math.floor(sampleRate / 350); // ~45 (350 Hz max)
+  const hopSize = 480; // 30ms hop
+  const minLag = Math.floor(sampleRate / 340); // ~47 (340 Hz max)
   const maxLag = Math.floor(sampleRate / 75);  // ~213 (75 Hz min)
   const pitches = [];
 
   let maxEnergy = 0;
-  for (let i = 0; i < view.length; i += hopSize) {
+  for (let i = 0; i + winSize <= view.length; i += hopSize) {
     let e = 0;
-    const end = Math.min(view.length, i + winSize);
-    for (let j = i; j < end; j += 2) e += view[j] * view[j];
+    for (let j = i; j < i + winSize; j += 2) e += view[j] * view[j];
     if (e > maxEnergy) maxEnergy = e;
   }
-  const energyThresh = maxEnergy * 0.05;
+  const energyThresh = maxEnergy * 0.06;
 
   for (let i = 0; i + winSize + maxLag <= view.length; i += hopSize) {
     let e0 = 0;
     for (let j = 0; j < winSize; j += 2) e0 += view[i + j] * view[i + j];
     if (e0 < energyThresh || e0 < 0.0001) continue;
 
-    let bestCorr = 0;
-    let bestLag = 0;
-    for (let lag = minLag; lag <= maxLag; lag += 2) {
+    const corrs = new Float32Array(maxLag + 1);
+    let globalBest = 0;
+    for (let lag = minLag; lag <= maxLag; lag++) {
       let c = 0, eLag = 0;
       for (let j = 0; j < winSize; j += 2) {
         const v1 = view[i + j];
@@ -2611,20 +2623,30 @@ function detectPitchF0(pcm, sampleRate = 16000) {
         c += v1 * v2;
         eLag += v2 * v2;
       }
-      const normCorr = c / Math.sqrt(Math.max(1e-6, e0 * eLag));
-      if (normCorr > bestCorr) {
-        bestCorr = normCorr;
-        bestLag = lag;
+      const norm = c / Math.sqrt(Math.max(1e-7, e0 * eLag));
+      corrs[lag] = norm;
+      if (norm > globalBest) globalBest = norm;
+    }
+
+    if (globalBest < 0.58) continue;
+
+    // Anti-octave-halving first-peak rule: choose the SMALLEST lag (highest F0) achieving >= 88% of global peak
+    const peakCut = Math.max(0.58, globalBest * 0.88);
+    let chosenLag = 0;
+    for (let lag = minLag + 1; lag < maxLag; lag++) {
+      if (corrs[lag] >= peakCut && corrs[lag] >= corrs[lag - 1] && corrs[lag] >= corrs[lag + 1]) {
+        chosenLag = lag;
+        break;
       }
     }
-    if (bestCorr > 0.62 && bestLag > 0) {
-      pitches.push(sampleRate / bestLag);
+    if (chosenLag > 0) {
+      pitches.push(sampleRate / chosenLag);
     }
   }
 
   if (!pitches.length) return 0;
   pitches.sort((a, b) => a - b);
-  return pitches[Math.floor(pitches.length / 2)];
+  return pitches[Math.floor(pitches.length * 0.55)];
 }
 
 async function listenNisay(resumed) {
@@ -2857,14 +2879,14 @@ async function listenNisay(resumed) {
           const eIdx = Math.min(_cachedPcm.length, Math.floor(eSec * 16000));
           if (eIdx > sIdx + 512) {
             pitch = Math.round(detectPitchF0(_cachedPcm.subarray(sIdx, eIdx)));
-            if (pitch >= 165) acousticGender = 'f';
-            else if (pitch >= 65 && pitch < 165) acousticGender = 'm';
+            if (pitch >= 175) acousticGender = 'f';
+            else if (pitch >= 75 && pitch <= 145) acousticGender = 'm';
           }
         }
 
         const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
         const segGender = segTag.includes('female') ? 'f' : segTag.includes('male') ? 'm' : '';
-        const defaultG = segGender || acousticGender || 'm';
+        const defaultG = segGender || acousticGender || '';
         const spk = seg.speaker || (defaultG === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)');
 
         allCues.push({
@@ -2876,6 +2898,7 @@ async function listenNisay(resumed) {
           speaker: spk,
           pitch: pitch,
           acousticGender: acousticGender,
+          _sttGender: segGender,
           g: defaultG
         });
       });
@@ -2984,70 +3007,73 @@ function extractAiGender(text) {
 function resolveSegmentGenders(segments) {
   if (!segments || !segments.length) return;
 
-  // Pass 1: Parse AI tags & Vocatives & Acoustic Pitch per segment
+  // Pass 1: Fuse Drama Semantics + Acoustic Voice Pitch + STT Gender + AI Gender
   segments.forEach((s) => {
     const orig = s.text || '';
     const km = s.km || '';
     const { gender: parsedG, cleanText } = extractAiGender(km);
     if (cleanText) s.km = cleanText;
 
-    // Highest priority: Keep explicit AI gender tag returned by translation
-    const existingG = (s.g === 'f' || s.g === 'm') ? s.g : '';
-    const aiG = parsedG || s._aiGender || existingG;
-
+    // Only treat genuine AI-assigned gender as aiG (never raw placeholder defaults)
+    const aiG = (parsedG === 'f' || parsedG === 'm') ? parsedG
+      : (s._aiGender === 'f' || s._aiGender === 'm') ? s._aiGender : '';
+    const sttG = (s._sttGender === 'f' || s._sttGender === 'm') ? s._sttGender : '';
     const semG = inferDramaGender(orig, s.km);
-
     const pitch = s.pitch || 0;
+    const strongPitchG = pitch >= 188 ? 'f' : (pitch >= 75 && pitch <= 138) ? 'm' : '';
+    const medPitchG = pitch >= 175 ? 'f' : (pitch >= 75 && pitch <= 148) ? 'm' : '';
 
-    if (aiG === 'f' || aiG === 'm') {
-      s.g = aiG;
-      s._aiGender = aiG;
-      s._gConf = 'ai_explicit';
-    } else if (semG === 'f' || semG === 'm') {
+    if (semG === 'f' || semG === 'm') {
+      // Explicit drama vocative / self-identity (e.g. 老婆 -> m, 老公 -> f)
       s.g = semG;
       s._aiGender = semG;
       s._gConf = 'semantic';
-    } else if (pitch >= 195) {
-      s.g = 'f';
-      s._gConf = 'pitch_strong';
-    } else if (pitch >= 85 && pitch <= 135) {
-      s.g = 'm';
-      s._gConf = 'pitch_strong';
+    } else if (strongPitchG && (!aiG || aiG === strongPitchG || sttG === strongPitchG)) {
+      // Strong real audio vocal pitch confirmed or uncontested
+      s.g = strongPitchG;
+      s._gConf = 'acoustic_strong';
+    } else if (strongPitchG && aiG && aiG !== strongPitchG) {
+      // Real voice pitch clearly Female (>=188Hz) or clearly Male (<=138Hz) overrides ungrounded neutral text guesses
+      s.g = strongPitchG;
+      s._gConf = 'acoustic_strong';
+    } else if (sttG && (!aiG || aiG === sttG)) {
+      s.g = sttG;
+      s._gConf = 'stt_explicit';
+    } else if (aiG) {
+      s.g = aiG;
+      s._gConf = medPitchG === aiG ? 'ai_acoustic' : 'ai_explicit';
+    } else if (medPitchG) {
+      s.g = medPitchG;
+      s._gConf = 'pitch_med';
     } else {
       s.g = '';
       s._gConf = 'none';
     }
   });
 
-  // Pass 2: Conversational Dialogue Flow Smoothing
-  // If the same speaker continues across short pauses (< 2.2s), maintain the same speaker!
+  // Pass 2: Conversational Continuity Smoothing (do NOT blindly flip gender on pauses!)
   for (let i = 0; i < segments.length; i++) {
     const cur = segments[i];
     const prev = segments[i - 1];
-
     if (!cur.g) {
       if (prev && prev.g) {
-        const gap = cur.t - (prev.e || prev.t);
-        if (gap <= 2.2) {
-          cur.g = prev.g;
-          cur._gConf = 'continuation';
-        } else {
-          cur.g = prev.g === 'm' ? 'f' : 'm';
-          cur._gConf = 'alternation';
-        }
+        cur.g = prev.g;
+        cur._gConf = 'continuation';
       } else {
-        cur.g = 'm';
+        const nextKnown = segments.slice(i + 1).find(x => x.g === 'f' || x.g === 'm');
+        cur.g = nextKnown ? nextKnown.g : 'm';
+        cur._gConf = 'fallback';
       }
     }
   }
 
-  // Pass 3: Remove isolated sub-second single-word flips between matching speakers
+  // Pass 3: Remove isolated sub-second single-line flips between matching speakers unless strongly evidenced
   for (let i = 1; i < segments.length - 1; i++) {
     const prev = segments[i - 1];
     const cur = segments[i];
     const next = segments[i + 1];
 
-    if (prev.g === next.g && cur.g !== prev.g && cur._gConf !== 'ai_explicit' && cur._gConf !== 'semantic') {
+    if (prev.g === next.g && cur.g !== prev.g && cur._gConf !== 'semantic' && cur._gConf !== 'acoustic_strong') {
       const dur = (cur.e || cur.t) - cur.t;
       if (dur < 1.5) {
         cur.g = prev.g;
@@ -3085,40 +3111,51 @@ async function translateNisay() {
   let done = 0;
 
   const fastSystemPrompt = 'You are a Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
-    'Translate EVERY line into natural spoken Khmer (NO extra spaces between Khmer words). ' +
-    'Detect speaker gender: "m" for Male, "f" for Female. ' +
-    'GENDER RULES: ' +
+    'Translate EVERY line completely into natural spoken Khmer ONLY (ZERO Chinese/English/CJK characters left in "km", NO extra spaces between Khmer words). ' +
+    'Each input item has "t" (dialogue), "v" (measured vocal pitch hint from original audio), and "gap" (seconds since previous line). ' +
+    'Detect speaker gender: "m" for Male, "f" for Female using BOTH story semantics AND the real vocal hint "v": ' +
     '1. Addressing a wife/woman (老婆, 姑娘, 小姐, 夫人, 妹妹, អូន, ប្រពន្ធ) -> speaker is "m". ' +
     '2. Addressing a husband/man (老公, 夫君, 少爷, 公子, 哥哥, ប្តី, បង, លោកម្ចាស់) -> speaker is "f". ' +
-    '3. Emotional cries over a wife (我怎么活啊) -> "m". ' +
-    '4. Maintain speaker continuity across consecutive lines from the same speaker. ' +
+    '3. Male self-identity (本王, 老子, 朕, 为夫) -> "m"; Female self-identity (臣妾, 本宫, 小女子, 老娘) -> "f". ' +
+    '4. When dialogue text is neutral, trust the measured acoustic vocal hint "v" (female_voice_* -> "f", male_voice_* -> "m") and speaker continuity across short gaps. ' +
     'Return ONLY a valid JSON array with exact length and indices: [{"i":0,"g":"m"|"f","km":"..."}]';
 
-  const dramaDubContext = 'CHINESE DRAMA DUBBING: Translate into natural spoken Khmer. Prefix EVERY line with [ប្រុស] for male or [ស្រី] for female.';
+  const dramaDubContext = 'CHINESE DRAMA DUBBING: Translate 100% into natural spoken Khmer with zero Chinese characters remaining. Prefix EVERY line with [ប្រុស] for male or [ស្រី] for female.';
 
   function applyTranslatedLine(segIdx, rawKm, explicitG) {
     if (segIdx === undefined || !segs[segIdx]) return;
     let rawText = String(rawKm || '').trim().replace(/^(\d+|[០-៩]+)\s*[\.\:\-\)\]\s]\s*/, '').trim();
     const { gender: tagG, cleanText } = extractAiGender(rawText);
     const orig = segs[segIdx].text || '';
-    const finalText = cleanText || rawText;
+    // Strip any stray CJK characters so TTS never mixes Chinese speech into Khmer audio
+    const sanitized = (cleanText || rawText).replace(/[\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g, '').replace(/\s+/g, ' ').trim();
+    const finalText = sanitized;
     const semanticGender = inferDramaGender(orig, finalText);
     const aiG = (explicitG === 'f' || explicitG === 'm') ? explicitG : tagG;
 
-    if (aiG) {
-      segs[segIdx].g = aiG;
-      segs[segIdx]._aiGender = aiG;
-    } else if (semanticGender) {
+    if (semanticGender) {
       segs[segIdx].g = semanticGender;
       segs[segIdx]._aiGender = semanticGender;
+    } else if (aiG) {
+      segs[segIdx].g = aiG;
+      segs[segIdx]._aiGender = aiG;
     }
-    segs[segIdx].km = finalText;
+    if (finalText) segs[segIdx].km = finalText;
     segs[segIdx].speaker = segs[segIdx].g === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)';
   }
 
   async function processBatch(ids) {
     const batchTexts = ids.map(i => segs[i].text);
-    const chatPayload = ids.map((segId, idx) => ({ i: idx, t: segs[segId].text }));
+    const chatPayload = ids.map((segId, idx) => {
+      const seg = segs[segId];
+      const prevSeg = segId > 0 ? segs[segId - 1] : null;
+      const gap = prevSeg ? Number(Math.max(0, seg.t - (prevSeg.e || prevSeg.t)).toFixed(2)) : 0;
+      const hint = seg._sttGender ? (seg._sttGender === 'f' ? 'female_stt' : 'male_stt')
+        : seg.pitch >= 175 ? ('female_voice_' + seg.pitch + 'Hz')
+        : (seg.pitch >= 75 && seg.pitch <= 145) ? ('male_voice_' + seg.pitch + 'Hz')
+        : 'unknown';
+      return { i: idx, t: seg.text, v: hint, gap };
+    });
 
     // Tiered Ultra-Fast Route:
     // 1) Direct /v1/chat/completions (gemini-4-hydrogen-translate -> gemini-4-hydrogen-low, ~3.8-7s)
@@ -3243,10 +3280,11 @@ async function translateNisay() {
   // Save step 2 state non-blockingly
   _0x140d({ status: 'running', step: 2, segs: _0x13fc(segs) }).catch(() => {});
 
-  // Safety fallback: Ensure no line is ever dropped or lost from the story
+  // Safety fallback: Never copy untranslated Chinese characters into spoken Khmer text
   segs.forEach(s => {
-    if (!s.km || !s.km.trim()) {
-      s.km = s.text || '...';
+    if (!s.km || !s.km.trim() || /[\u2E80-\u9FFF]/.test(s.km)) {
+      const cleaned = _0x1176(s.km || '');
+      s.km = _0x1187(cleaned) ? cleaned : '';
     }
   });
 
