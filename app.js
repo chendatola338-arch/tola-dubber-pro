@@ -225,11 +225,6 @@ localStorage.setItem('kd_vol', '65');
 if ($('bgmMode')) $('bgmMode').checked = true;
 if ($('vol')) $('vol').value = '65';
 }
-if (!localStorage.getItem('kd_burnSubs_def_v1')) {
-localStorage.setItem('kd_burnSubs_def_v1', '1');
-localStorage.setItem('kd_burnSubs', '0');
-if ($('burnSubs')) $('burnSubs').checked = false;
-}
 } catch (_) { }
 document.querySelectorAll('[data-save]').forEach(el => { const k = 'kd_' + el.id, c = el.type === 'checkbox'; try { const x = localStorage.getItem(k); if (x !== null) c ? el.checked = x === '1' : el.value = x } catch (_) { } el.addEventListener('input', () => { try { localStorage.setItem(k, c ? (el.checked ? '1' : '0') : el.value) } catch (_) { } }) });
 // Auto-migrate all users from old expired NISAY keys to active fresh key
@@ -1549,216 +1544,6 @@ if (orig && vGain > 0.001) {
 if (voice) { const vs = oc.createBufferSource(); vs.buffer = voice; vs.connect(oc.destination); vs.start(0) }
 return await oc.startRendering();
 }
-async function ensureKhmerFontReady() {
-  try {
-    if (document.fonts) {
-      await Promise.race([
-        Promise.all([
-          document.fonts.load('700 32px "Noto Sans Khmer"'),
-          document.fonts.ready
-        ]),
-        sleep(1500)
-      ]);
-    }
-  } catch (_) {}
-}
-
-function createKhmerSubtitleDrawer(W, H) {
-  const minDim = Math.min(W, H);
-  const baseFs = Math.max(18, Math.min(54, Math.round(minDim * 0.048)));
-  const maxTextW = Math.round(W * 0.84); // 8% safe margin on left & right
-  const bottomMargin = Math.max(18, Math.round(H * 0.055));
-  const wordSeg = (typeof Intl !== 'undefined' && Intl.Segmenter) ? new Intl.Segmenter('km', { granularity: 'word' }) : null;
-  const graphSeg = (typeof Intl !== 'undefined' && Intl.Segmenter) ? new Intl.Segmenter('km', { granularity: 'grapheme' }) : null;
-  const cache = new Map();
-
-  function splitGraphemes(str) {
-    if (graphSeg) return Array.from(graphSeg.segment(str), x => x.segment);
-    return Array.from(str);
-  }
-
-  function wrapLines(ctx, text, maxW) {
-    const clean = String(text || '').replace(/^\[(?:ប្រុស|ស្រី|M|F)\]\s*/i, '').replace(/\s+/g, ' ').trim();
-    if (!clean) return [];
-    const rawTokens = wordSeg ? Array.from(wordSeg.segment(clean), x => x.segment) : clean.split(/(\s+)/);
-    const tokens = [];
-    for (const tk of rawTokens) {
-      if (tokens.length && /^[?!។,.:;…»”’)\]]+$/.test(tk)) {
-        tokens[tokens.length - 1] += tk;
-      } else {
-        tokens.push(tk);
-      }
-    }
-    const lines = [];
-    let cur = '';
-    for (const tok of tokens) {
-      const cand = cur + tok;
-      if (ctx.measureText(cand).width <= maxW) {
-        cur = cand;
-      } else {
-        if (cur.trim()) {
-          lines.push(cur.trim());
-          cur = tok.trimStart();
-        } else {
-          cur = tok;
-        }
-        while (ctx.measureText(cur).width > maxW) {
-          const gs = splitGraphemes(cur);
-          if (gs.length <= 1) break;
-          let cut = gs.length - 1;
-          while (cut > 1 && ctx.measureText(gs.slice(0, cut).join('')).width > maxW) cut--;
-          lines.push(gs.slice(0, cut).join('').trim());
-          cur = gs.slice(cut).join('').trimStart();
-        }
-      }
-    }
-    if (cur.trim()) lines.push(cur.trim());
-    return lines;
-  }
-
-  function renderToOffscreen(text) {
-    if (cache.has(text)) return cache.get(text);
-
-    const work = document.createElement('canvas');
-    const wctx = work.getContext('2d', { willReadFrequently: true });
-    let fs = baseFs;
-    let lines = [];
-
-    for (let step = 0; step < 3; step++) {
-      wctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
-      lines = wrapLines(wctx, text, maxTextW);
-      if (lines.length <= 3 || fs <= 16) break;
-      fs = Math.max(16, Math.round(fs * 0.86));
-    }
-
-    if (!lines.length) {
-      cache.set(text, null);
-      return null;
-    }
-
-    const lineH = Math.round(fs * 1.62);
-    const strokeW = Math.max(3, Math.round(fs * 0.14));
-    const padX = Math.round(fs * 0.65);
-    const padY = Math.round(fs * 0.45);
-
-    // Draw on an oversized staging canvas using explicit LTR + LEFT align so Android Skia never mis-centers or clips!
-    work.width = Math.ceil(W * 1.5);
-    work.height = Math.max(fs * 3, lines.length * lineH + fs * 2);
-
-    wctx.font = `700 ${fs}px "Noto Sans Khmer", "Khmer OS", Inter, system-ui, sans-serif`;
-    wctx.direction = 'ltr';
-    wctx.textAlign = 'left';
-    wctx.textBaseline = 'alphabetic';
-    wctx.lineJoin = 'round';
-    wctx.miterLimit = 2;
-
-    const firstBaseY = Math.round(fs * 1.35);
-    lines.forEach((ln, idx) => {
-      const m = wctx.measureText(ln);
-      const x = Math.max(strokeW + 8, Math.round((work.width - m.width) / 2));
-      const y = firstBaseY + idx * lineH;
-      wctx.lineWidth = strokeW;
-      wctx.strokeStyle = 'rgba(0, 0, 0, 0.94)';
-      wctx.strokeText(ln, x, y);
-      wctx.fillStyle = '#FFFFFF';
-      wctx.fillText(ln, x, y);
-    });
-
-    // Scan exact rendered ink pixel bounds so ZERO Khmer letters/diacritics can ever clip & centering is pixel-perfect!
-    let minX = work.width, minY = work.height, maxX = -1, maxY = -1;
-    try {
-      const img = wctx.getImageData(0, 0, work.width, work.height).data;
-      for (let y = 0; y < work.height; y++) {
-        const rowOff = y * work.width * 4;
-        for (let x = 0; x < work.width; x++) {
-          if (img[rowOff + x * 4 + 3] > 8) {
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-          }
-        }
-      }
-    } catch (_) {
-      minX = 0; maxX = work.width - 1;
-      minY = 0; maxY = work.height - 1;
-    }
-
-    if (maxX < minX || maxY < minY) {
-      cache.set(text, null);
-      return null;
-    }
-
-    const inkW = maxX - minX + 1;
-    const inkH = maxY - minY + 1;
-    const maxBoxW = Math.max(40, W - 16);
-    const maxBoxH = Math.max(40, H - 16);
-    const scale = Math.min(1, (maxBoxW - padX * 2) / inkW, (maxBoxH - padY * 2) / inkH);
-    const drawW = Math.round(inkW * scale);
-    const drawH = Math.round(inkH * scale);
-
-    const off = document.createElement('canvas');
-    off.width = Math.max(2, drawW + padX * 2);
-    off.height = Math.max(2, drawH + padY * 2);
-    const ctx = off.getContext('2d');
-
-    const rad = Math.min(16, Math.round(fs * 0.44));
-    ctx.fillStyle = 'rgba(5, 8, 22, 0.64)';
-    ctx.beginPath();
-    if (typeof ctx.roundRect === 'function') {
-      ctx.roundRect(0, 0, off.width, off.height, rad);
-    } else {
-      ctx.rect(0, 0, off.width, off.height);
-    }
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.drawImage(work, minX, minY, inkW, inkH, padX, padY, drawW, drawH);
-
-    const entry = {
-      canvas: off,
-      x: Math.round((W - off.width) / 2),
-      y: Math.max(8, H - bottomMargin - off.height)
-    };
-    if (cache.size < 400) cache.set(text, entry);
-    return entry;
-  }
-
-  let lastKey = '';
-  let lastEntry = null;
-  let searchHint = 0;
-
-  return function drawAt(g2, tSec) {
-    if (!segs || !segs.length) return;
-    let cur = '';
-    // Fast scan with monotonic hint
-    if (searchHint >= segs.length || (searchHint > 0 && tSec < segs[searchHint].t)) searchHint = 0;
-    for (let i = searchHint; i < segs.length; i++) {
-      const s = segs[i];
-      const end = Number(s.e) > s.t ? s.e : s.t + 4;
-      if (tSec >= s.t && tSec < end && s.km) {
-        cur = s.km;
-        searchHint = i;
-      } else if (s.t > tSec + 0.1) {
-        break;
-      }
-    }
-    if (!cur) {
-      lastKey = '';
-      lastEntry = null;
-      return;
-    }
-    if (cur !== lastKey) {
-      lastKey = cur;
-      lastEntry = renderToOffscreen(cur);
-    }
-    if (lastEntry) {
-      g2.drawImage(lastEntry.canvas, lastEntry.x, lastEntry.y);
-    }
-  };
-}
 
 function createPagedTarget(m, mime) {
   const BLOCK = 2 * 1024 * 1024;
@@ -1835,6 +1620,7 @@ function createAudioFeeder(asrc, audioBuf) {
     }
   };
 }
+// Direct Video Stream Copy (Zero Re-encoding) fallback if Web Worker is unavailable
 async function _0x130e(m, cfg, mixedRef) {
 let mixed = mixedRef && mixedRef.buf ? mixedRef.buf : mixedRef;
 const input = new m.Input({ source: new m.BlobSource(curFile), formats: m.ALL_FORMATS });
@@ -1849,20 +1635,23 @@ const isMobExport = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mi
 const usePagedOut = !!(m.StreamTarget && window.WritableStream && (isMobExport || (curFile && curFile.size > 30 * 1024 * 1024) || dur > 90));
 const makeAudioOpts = () => (cfg.acodec && cfg.acodec.startsWith('pcm'))
   ? { codec: cfg.acodec }
-  : { codec: cfg.acodec, bitrate: cfg.abitrate || 128000 };
-const burnSubsEl = $('burnSubs');
-const burnSubs = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
-if (!burnSubs && m.EncodedPacketSink && m.EncodedVideoPacketSource && track.codec) {
-try {
+  : { codec: cfg.acodec, bitrate: cfg.abitrate || 192000 };
+
+if (!m.EncodedPacketSink || !m.EncodedVideoPacketSource || !track.codec) {
+  throw new Error('Direct video stream copy is unavailable on this browser.');
+}
 const useMp4Remux = (cfg.fmt === 'mp4' || track.codec === 'avc' || track.codec === 'hevc');
 const fmt = useMp4Remux ? new m.Mp4OutputFormat(usePagedOut ? { fastStart: false } : {}) : new m.WebMOutputFormat();
 const outExt = useMp4Remux ? 'mp4' : 'webm';
 const outMime = useMp4Remux ? 'video/mp4' : 'video/webm';
 const supV = typeof fmt.getSupportedVideoCodecs === 'function' ? fmt.getSupportedVideoCodecs() : (useMp4Remux ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp8', 'vp9', 'av1']);
-if (supV.includes(track.codec)) {
+if (!supV.includes(track.codec)) {
+  throw new Error('Codec ' + track.codec + ' is not supported for direct MP4 remux.');
+}
 const decCfg = await track.getDecoderConfig();
-if (decCfg) {
-log('Exporting dubbed video (fast lossless stream copy)…');
+if (!decCfg) throw new Error('Missing decoder config for direct video stream copy.');
+
+log('Exporting dubbed video (100% lossless direct stream copy)…');
 const paged = (useMp4Remux && usePagedOut) ? createPagedTarget(m, outMime) : null;
 const out = new m.Output({ format: fmt, target: paged ? paged.target : new m.BufferTarget() });
 const vsrc = new m.EncodedVideoPacketSource(track.codec);
@@ -1889,7 +1678,7 @@ if (pkts % 90 === 0) await feeder.feedUpTo(ts);
 const pct = Math.min(95, Math.max(25, Math.round(25 + (ts / dur) * 70)));
 if (pct !== lastPct) { lastPct = pct; _0x1495(pct); if (pct % 10 === 0) log('Fast stream copy… ' + pct + '%'); }
 }
-if (pkts > 0) {
+if (!pkts) throw new Error('No video packets could be read from this file.');
 vsrc.close();
 _0x1495(97); log('Finalizing audio track…');
 await feeder.flushRest();
@@ -1901,127 +1690,68 @@ await out.finalize();
 _0x1495(100);
 const outBlob = paged ? paged.toBlob() : new Blob([out.target.buffer], { type: outMime });
 if (!paged && out.target) out.target.buffer = null;
-blog('Fast lossless export: ' + pkts + ' video packets remuxed in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's, duration ' + dur.toFixed(2) + 's.', 'k');
+blog('Fast lossless export: ' + pkts + ' original video packets copied in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's, duration ' + dur.toFixed(2) + 's.', 'k');
 return { blob: outBlob, dur, ext: outExt };
-}
-}
-}
-} catch (remuxErr) {
-blog('Fast stream copy skipped (' + (remuxErr.message || remuxErr) + ') — encoding video frames instead…');
-}
-}
-if (cfg.remuxOnly) throw new Error('Hardware VideoEncoder unavailable for frame re-encoding');
-const dw = track.displayWidth || v.videoWidth || 1280, dh = track.displayHeight || v.videoHeight || 720;
-const origMax = Math.max(dw, dh);
-const origBitrate = (curFile && dur > 0) ? Math.round((curFile.size * 8) / dur) : 0;
-const calcHighBitrate = (tw, th) => {
-  const scaleRatio = (dw * dh > 0) ? Math.min(1, (tw * th) / (dw * dh)) : 1;
-  const scaledOrig = origBitrate ? Math.round(origBitrate * scaleRatio * 1.25) : 0;
-  const pixelTarget = Math.round(tw * th * 4.5);
-  return Math.round(Math.min(16e6, Math.max(3.5e6, scaledOrig, pixelTarget)));
-};
-const maxMobBurn = (isMobExport && dur > 480) ? 960 : (isMobExport && dur > 180) ? 1280 : 1920;
-let W = dw, H = dh, targetBitrate = calcHighBitrate(dw, dh), chosenCodec = cfg.vcodecFull, chosenLatency = 'quality';
-const dimChoices = [...new Set([Math.min(maxMobBurn, origMax), 1280, 960, 720, 640].filter(d => d <= Math.max(origMax, 640)))];
-const codecChoices = cfg.codec === 'avc'
-  ? [...new Set([cfg.vcodecFull, 'avc1.64002A', 'avc1.4D002A', 'avc1.42002A', 'avc1.42E01E'].filter(Boolean))]
-  : [cfg.vcodecFull].filter(Boolean);
-let foundEncCfg = false;
-for (const maxD of dimChoices) {
-  const sc = Math.min(1, maxD / Math.max(dw, dh));
-  const tw = Math.max(2, Math.round(dw * sc / 2) * 2), th = Math.max(2, Math.round(dh * sc / 2) * 2);
-  const br = calcHighBitrate(tw, th);
-  W = tw; H = th; targetBitrate = br;
-  if (!window.VideoEncoder) break;
-  for (const lat of ['quality', 'realtime']) {
-    for (const cStr of codecChoices) {
-      try {
-        const sup = await VideoEncoder.isConfigSupported({ codec: cStr, width: tw, height: th, bitrate: br, bitrateMode: 'variable', framerate: 30, hardwareAcceleration: 'prefer-hardware', latencyMode: lat });
-        if (sup && sup.supported) {
-          chosenCodec = cStr;
-          chosenLatency = lat;
-          foundEncCfg = true;
-          break;
-        }
-      } catch (_) { }
-    }
-    if (foundEncCfg) break;
-  }
-  if (foundEncCfg) break;
-}
-if (burnSubs) {
-  await ensureKhmerFontReady();
-  log('Exporting dubbed video with burned-in Khmer subtitles (' + W + 'x' + H + ' @ ' + (targetBitrate / 1e6).toFixed(1) + 'Mbps)…');
-}
-const drawSub = burnSubs ? createKhmerSubtitleDrawer(W, H) : null;
-const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false, desynchronized: true });
-g2.imageSmoothingEnabled = true;
-g2.imageSmoothingQuality = 'high';
-const pagedEnc = (cfg.fmt === 'mp4' && usePagedOut) ? createPagedTarget(m, cfg.mime) : null;
-const outFmtEnc = cfg.fmt === 'mp4' ? new m.Mp4OutputFormat(pagedEnc ? { fastStart: false } : {}) : new m.WebMOutputFormat();
-const out = new m.Output({ format: outFmtEnc, target: pagedEnc ? pagedEnc.target : new m.BufferTarget() });
-const vsrcOpts = { codec: cfg.codec, bitrate: targetBitrate, bitrateMode: 'variable', keyFrameInterval: 2, hardwareAcceleration: 'prefer-hardware', latencyMode: chosenLatency };
-if (chosenCodec) vsrcOpts.fullCodecString = chosenCodec;
-const vsrc = new m.CanvasSource(cv, vsrcOpts);
-out.addVideoTrack(vsrc);
-const asrc = new m.AudioBufferSource(makeAudioOpts());
-out.addAudioTrack(asrc);
-await out.start();
-const feeder = createAudioFeeder(asrc, mixed);
-const sink = new m.VideoSampleSink(track);
-let frames = 0, lastLog = -1, lastTs = -1, pending = null;
-const flushPending = async (endTs) => {
-  if (!pending) return;
-  const d = Number.isFinite(endTs) && endTs > pending.ts ? Math.max(1 / 30, endTs - pending.ts) : pending.d;
-  pending.sample.draw(g2, 0, 0, W, H);
-  if (drawSub) drawSub(g2, pending.ts);
-  pending.sample.close();
-  await vsrc.add(pending.ts, d);
-  frames++;
-  if (frames % 150 === 0) await feeder.feedUpTo(pending.ts);
-  pending = null;
-};
-try {
-for await (const s of sink.samples()) {
-try {
-const rawTs = Number.isFinite(s.timestamp) ? Math.max(0, s.timestamp) : Math.max(0, lastTs);
-const ts = lastTs < 0 ? rawTs : Math.max(lastTs + 0.0005, rawTs);
-const d = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : (1 / 30);
-// Cap 60fps sources to ~30fps on mobile for speed; preserve up to 60fps on desktop
-const minFrameGap = isMobExport ? 0.028 : 0.012;
-if (pending && ts - pending.ts < minFrameGap) {
-  s.close();
-  continue;
-}
-if (pending) await flushPending(ts);
-lastTs = ts;
-pending = { sample: s, ts, d };
-} catch (err) {
-  try { s.close(); } catch (_) {}
-  throw err;
-}
-const sec = Math.floor(lastTs);
-if (sec !== lastLog) { lastLog = sec; const ep = Math.min(96, Math.round(lastTs / dur * 100)); _0x1495(Math.max(25, ep)); log('Exporting dubbed video… ' + ep + '% (' + frames + ' frames)') }
-}
-if (pending) await flushPending(Math.max(pending.ts + pending.d, dur));
-} finally {
-  if (pending && pending.sample) { try { pending.sample.close(); } catch (_) {} pending = null; }
-}
-if (!frames) throw new Error('no video frames could be decoded from this file');
-vsrc.close();
-_0x1495(97); log('Finalizing audio track…');
-await feeder.flushRest();
-asrc.close();
-mixed = null;
-if (mixedRef && mixedRef.buf) mixedRef.buf = null;
-_0x1495(99); log('Finalizing MP4 video file…');
-await out.finalize();
-_0x1495(100);
-const outBlob = pagedEnc ? pagedEnc.toBlob() : new Blob([out.target.buffer], { type: cfg.mime });
-if (!pagedEnc && out.target) out.target.buffer = null;
-blog('Frame-accurate export: ' + frames + ' frames encoded in ' + ((performance.now() - t0) / 1000).toFixed(1) + 's, duration ' + dur.toFixed(2) + 's (same as the original).', 'k');
-return { blob: outBlob, dur, ext: cfg.fmt };
 } finally { try { input.dispose() } catch (_) { } }
+}
+
+function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, isBgmActive, speechWindows) {
+  return new Promise((resolve, reject) => {
+    if (typeof Worker === 'undefined') {
+      reject(new Error('WORKER_UNAVAILABLE'));
+      return;
+    }
+    let worker = null;
+    try {
+      worker = new Worker('./export-worker.js?v=worker_streamcopy_v67', { type: 'module' });
+    } catch (err) {
+      reject(new Error('WORKER_UNAVAILABLE'));
+      return;
+    }
+    let settled = false;
+    const cleanup = () => {
+      if (worker) {
+        try { worker.terminate(); } catch (_) {}
+        worker = null;
+      }
+    };
+    worker.onmessage = (ev) => {
+      const d = ev.data;
+      if (!d) return;
+      if (d.type === 'progress') {
+        _0x1495(d.pct);
+        if (d.msg) log(d.msg);
+      } else if (d.type === 'log') {
+        if (d.msg) blog(d.msg, d.kind || '');
+      } else if (d.type === 'done') {
+        settled = true;
+        cleanup();
+        resolve({ blob: d.blob, dur: d.dur, ext: d.ext || 'mp4' });
+      } else if (d.type === 'error') {
+        settled = true;
+        cleanup();
+        reject(new Error(d.message || 'Worker export failed'));
+      }
+    };
+    worker.onerror = (ev) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error((ev && ev.message) || 'WORKER_UNAVAILABLE'));
+    };
+    worker.postMessage(
+      {
+        file,
+        voicePcm: voiceFloat32,
+        voiceSampleRate,
+        durHint,
+        vGain,
+        isBgmActive,
+        speechWindows
+      },
+      [voiceFloat32.buffer]
+    );
+  });
 }
 function makeExportFilename(ext) {
   const d = new Date();
@@ -2030,12 +1760,15 @@ function makeExportFilename(ext) {
   return 'TOLA-Khmer-Dub-' + stamp + '.' + (ext || 'mp4');
 }
 async function _0x131f(blob, ext, handle) {
-let where, name = makeExportFilename(ext), usedHandle = false;
-if (handle && handle.name.toLowerCase().endsWith('.' + ext)) {
+let where, name = makeExportFilename(ext || 'mp4'), usedHandle = false;
+const typedBlob = (blob && (!blob.type || blob.type !== 'video/' + (ext || 'mp4')))
+  ? new Blob([blob], { type: (ext === 'webm') ? 'video/webm' : 'video/mp4' })
+  : blob;
+if (handle && handle.name.toLowerCase().endsWith('.' + (ext || 'mp4'))) {
 try {
 name = handle.name;
 const w = await handle.createWritable();
-await w.write(blob);
+await w.write(typedBlob);
 await w.close();
 where = 'saved as “' + name + '” in the folder you chose';
 usedHandle = true;
@@ -2045,15 +1778,12 @@ usedHandle = false;
 }
 }
 if (!usedHandle) {
-const a = document.createElement('a');
-a.href = URL.createObjectURL(blob);
-a.download = name;
-document.body.append(a);
-a.click();
-a.remove();
+const autoUrl = URL.createObjectURL(typedBlob);
+triggerBlobSave(autoUrl, name);
+setTimeout(() => { try { URL.revokeObjectURL(autoUrl); } catch (_) {} }, 120000);
 where = 'saved as “' + name + '” in your browser’s Downloads folder';
 }
-return { blob, name, where, handle: usedHandle };
+return { blob: typedBlob, name, where, handle: usedHandle };
 }
 async function _0x1330() {
   const ok = async (p, c) => {
@@ -2064,44 +1794,19 @@ async function _0x1330() {
       return false;
     }
   };
-  const vAvc = window.VideoEncoder ? (
-    await ok(VideoEncoder, { codec: 'avc1.64002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.64002A'
-    : await ok(VideoEncoder, { codec: 'avc1.4D002A', width: 1280, height: 720, bitrate: 6e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.4D002A'
-    : await ok(VideoEncoder, { codec: 'avc1.42002A', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42002A'
-    : await ok(VideoEncoder, { codec: 'avc1.42E01E', width: 640, height: 360, bitrate: 2e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'avc1.42E01E' : null
-  ) : null;
-  const vVp8 = window.VideoEncoder && await ok(VideoEncoder, { codec: 'vp8', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp8' : null;
-  const vVp9 = window.VideoEncoder && await ok(VideoEncoder, { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 4e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' }) ? 'vp09.00.10.08' : null;
-
   if (window.AudioEncoder) {
-    // 1) Standard MP4 (AVC + AAC):
     for (const sr of [48000, 44100]) {
-      for (const br of [128000, 96000]) {
-        if (vAvc && await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 2, bitrate: br })) {
-          return { codec: 'avc', vcodecFull: vAvc, acodec: 'aac', asr: sr, abitrate: br, fmt: 'mp4', mime: 'video/mp4' };
+      for (const br of [192000, 128000]) {
+        if (await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 2, bitrate: br })) {
+          return { acodec: 'aac', asr: sr, abitrate: br, fmt: 'mp4', mime: 'video/mp4' };
         }
       }
     }
-
-    // 2) Android MP4 with Opus (keeps Fast Lossless AVC/HEVC Stream Copy working even when Android lacks AAC AudioEncoder!):
-    if (await ok(AudioEncoder, { codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 })) {
-      if (vAvc) return { codec: 'avc', vcodecFull: vAvc, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'mp4', mime: 'video/mp4' };
-      if (vVp8) return { codec: 'vp8', vcodecFull: vVp8, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
-      if (vVp9) return { codec: 'vp9', vcodecFull: vVp9, acodec: 'opus', asr: 48000, abitrate: 128000, fmt: 'webm', mime: 'video/webm' };
-    }
-
-    // 2b) Fast Lossless Stream Copy even if VideoEncoder is missing but AudioEncoder works (e.g. iOS Safari variations):
-    if (await ok(AudioEncoder, { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 2, bitrate: 128000 })) {
-      return { codec: 'avc', vcodecFull: 'avc1.42002A', acodec: 'aac', asr: 44100, abitrate: 128000, fmt: 'mp4', mime: 'video/mp4', remuxOnly: true };
+    if (await ok(AudioEncoder, { codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 })) {
+      return { acodec: 'opus', asr: 48000, abitrate: 192000, fmt: 'mp4', mime: 'video/mp4' };
     }
   }
-
-  // 3) Pure-JS PCM MP4 fallback when AudioEncoder is unavailable (allows 10s Fast Lossless Stream Copy on iOS Safari instead of 11-min MediaRecorder!)
-  const burnEl = $('burnSubs');
-  if (!burnEl || !burnEl.checked || vAvc) {
-    return { codec: 'avc', vcodecFull: vAvc || 'avc1.42002A', acodec: 'pcm-s16', asr: 24000, abitrate: 384000, fmt: 'mp4', mime: 'video/mp4', remuxOnly: !vAvc };
-  }
-  return null;
+  return { acodec: 'pcm-s16', asr: 44100, abitrate: 384000, fmt: 'mp4', mime: 'video/mp4' };
 }
 
 function showInAppBrowserWarning() {
@@ -2183,30 +1888,6 @@ if (!segs.length) {
   return log('⚠ No translated Khmer speech available to store into video.');
 }
 
-const isAndroidWebView = /;\s*wv\b|FBAN|FBAV|Instagram|Telegram|musical_ly|BytedanceWebview/i.test(navigator.userAgent);
-if (isAndroidWebView) {
-  showInAppBrowserWarning();
-  return;
-}
-
-const mime0 = window.MediaRecorder && ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,opus', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(t => { try { return MediaRecorder.isTypeSupported(t) } catch (_) { return false } });
-let offCfg = null;
-try {
-  offCfg = await _0x1330();
-} catch (err) {
-  blog('⚠ WebCodecs check: ' + (err.message || err), 'w');
-}
-
-if (!offCfg && (!mime0 || !HTMLCanvasElement.prototype.captureStream)) {
-  const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (isIos) {
-    showIosExportModal();
-  } else {
-    showInAppBrowserWarning();
-  }
-  return log('⚠ This browser can’t export video. Please use Google Chrome app.');
-}
-const ext0 = offCfg ? offCfg.fmt : mime0.includes('mp4') ? 'mp4' : 'webm';
 if ($('genv').disabled) { log('Waiting for the running voice generation to finish before exporting…'); while ($('genv').disabled) await sleep(500) }
 const missing = () => segs.map((x, i) => ({ x, i })).filter(o => !o.x.audio && !o.x.skip && _0x1176(o.x.km));
 if (missing().length) {
@@ -2224,93 +1905,52 @@ const clips = segs.map(x => ({ t: x.t, u: x.audio })).filter(c => c.u);
 if (!clips.length) return log('⚠ No voice audio was produced.');
 let handle = null;
 const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-if (!isMobileDevice && window.showSaveFilePicker) { try { handle = await showSaveFilePicker({ suggestedName: 'khmer-dubbed.' + ext0, types: [{ description: ext0.toUpperCase() + ' video', accept: { [offCfg ? offCfg.mime : mime0.split(';')[0]]: ['.' + ext0] } }] }) } catch (e) { if (e && e.name === 'AbortError') return log('Export cancelled.'); handle = null } }
+if (!isMobileDevice && window.showSaveFilePicker) { try { handle = await showSaveFilePicker({ suggestedName: makeExportFilename('mp4'), types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] }) } catch (e) { if (e && e.name === 'AbortError') return log('Export cancelled.'); handle = null } }
 const btn = $('exp'); busy(true, 'export'); btn.disabled = true; $('replay').disabled = true; $('go').disabled = true;
 v.pause(); _0x12b9(); dubbing = false;
-let ac = null, ev, drv, drw, rec, result = null;
+let result = null;
 try {
-log('Preparing audio…'); _0x1495(10);
-const targetSr = (offCfg && offCfg.asr) || 44100;
-let voice = await _0x1264(await _0x1297(), ev0dur(), targetSr); _0x1495(18);
-let mixed = await _0x12fd(voice, ev0dur(), targetSr); voice = null; _0x1495(24);
-blog('Export: ' + clips.length + ' voice clips ready, video ' + (v.duration || 0).toFixed(1) + 's, format ' + (offCfg ? offCfg.mime + ' (frame-accurate)' : mime0.split(';')[0] + ' (real-time)'));
+log('Preparing Khmer voice track…'); _0x1495(6);
+const targetSr = 48000;
+let voice = await _0x1264(await _0x1297(), ev0dur(), targetSr);
+const voiceFloat32 = new Float32Array(voice.getChannelData(0));
+const voiceSr = voice.sampleRate;
+voice = null;
+// Free cached AudioBuffers on main thread immediately to minimize RAM on 4GB-6GB Android devices
+segs.forEach(s => { s.buf = null; s.fit = null; });
+_0x1495(10);
+
+updateSpeechWindows();
+const vGain = (+$('vol').value || 0) / 100;
+const bgmEl = $('bgmMode');
+const isBgmActive = bgmEl ? bgmEl.checked : true;
+const speechWins = (_speechWindows || []).map(w => ({ start: w.start, end: w.end }));
+const durHint = ev0dur();
+
 let rawExport = null;
-const mixedRef = { buf: mixed };
-if (offCfg) {
 try {
-log('Loading the frame-accurate exporter…');
-rawExport = await _0x130e(await _0x12ec(), offCfg, mixedRef);
-} catch (e) { blog('⚠ Frame-accurate export unavailable (' + (e.message || e) + ') — using real-time recording instead.', 'w'); rawExport = null }
+  rawExport = await runWorkerExport(curFile, voiceFloat32, voiceSr, durHint, vGain, isBgmActive, speechWins);
+} catch (workerErr) {
+  const wMsg = String(workerErr && workerErr.message || workerErr);
+  blog('⚠ Worker notice (' + wMsg + ') — trying direct stream copy…', 'w');
+  // Rebuild voice buffer on main thread only if Worker unavailable before transfer failed
+  const cfg = await _0x1330();
+  const voiceFb = await _0x1264(await _0x1297(), durHint, cfg.asr);
+  let mixedFb = await _0x12fd(voiceFb, durHint, cfg.asr);
+  segs.forEach(s => { s.buf = null; s.fit = null; });
+  const mixedRef = { buf: mixedFb };
+  mixedFb = null;
+  rawExport = await _0x130e(await _0x12ec(), cfg, mixedRef);
+  mixedRef.buf = null;
 }
-mixed = mixedRef.buf;
-if (rawExport) {
-mixed = null; mixedRef.buf = null;
+
+if (!rawExport || !rawExport.blob) throw new Error('Could not package video output.');
 _0x1495(100);
-result = await _0x131f(rawExport.blob, rawExport.ext, handle);
-result.dur = rawExport.dur;
-} else {
-if (!mime0 || !HTMLCanvasElement.prototype.captureStream) throw new Error('this browser can’t record video');
-ac = new (window.AudioContext || window.webkitAudioContext)();
-ev = document.createElement('video'); ev.src = v.src; ev.playsInline = true; ev.muted = true;
-ev.style.cssText = 'position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));width:200px;max-height:200px;border-radius:12px;z-index:45;box-shadow:0 8px 30px rgba(0,0,0,.4);pointer-events:none;background:#000'; document.body.append(ev);
-await new Promise((r, j) => { ev.onloadedmetadata = r; ev.onerror = () => j(new Error('Could not open the video for export.')); ev.load() });
-const recMaxDim = (isMobileDevice && (ev.duration || 0) > 180) ? 960 : 1920;
-const recVbps = (isMobileDevice && (ev.duration || 0) > 180) ? 4e6 : 8e6;
-const W0 = ev.videoWidth || 1280, H0 = ev.videoHeight || 720, sc = Math.min(1, recMaxDim / Math.max(W0, H0)), W = Math.max(2, Math.round(W0 * sc / 2) * 2), H = Math.max(2, Math.round(H0 * sc / 2) * 2);
-const burnSubsEl = $('burnSubs');
-const burnSubsRec = !!(segs && segs.length && segs.some(x => x.km && x.km.trim())) && (burnSubsEl ? burnSubsEl.checked : false);
-if (burnSubsRec) await ensureKhmerFontReady();
-const drawSubRec = burnSubsRec ? createKhmerSubtitleDrawer(W, H) : null;
-const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g2 = cv.getContext('2d', { alpha: false });
-g2.imageSmoothingEnabled = true;
-g2.imageSmoothingQuality = 'high';
-const paint = () => { try { g2.drawImage(ev, 0, 0, W, H); if (drawSubRec) drawSubRec(g2, ev.currentTime || 0); } catch (_) { } };
-paint();
-const dest = ac.createMediaStreamDestination();
-const mbuf = ac.createBuffer(mixed.numberOfChannels, mixed.length, mixed.sampleRate);
-for (let ch = 0; ch < mixed.numberOfChannels; ch++) mbuf.getChannelData(ch).set(mixed.getChannelData(ch));
-mixed = null; mixedRef.buf = null;
-const cs = cv.captureStream(30), vt = cs.getVideoTracks()[0];
-let lastP = 0; const frame = () => { paint(); lastP = performance.now(); if (vt && typeof vt.requestFrame === 'function') try { vt.requestFrame() } catch (_) { } };
-const stream = new MediaStream([vt, ...dest.stream.getAudioTracks()]);
-try {
-rec = new MediaRecorder(stream, { mimeType: mime0, videoBitsPerSecond: recVbps, audioBitsPerSecond: 128000 });
-} catch (_) {
-rec = new MediaRecorder(stream, { mimeType: mime0 });
-}
-const chunks = [];
-rec.ondataavailable = e => e.data && e.data.size && chunks.push(e.data);
-const stopped = new Promise(r => rec.onstop = r);
-await ac.resume(); ev.currentTime = 0; frame();
-rec.start(500);
-await ev.play();
-drw = setInterval(() => { if (performance.now() - lastP >= 28) frame() }, 16);
-if (ev.requestVideoFrameCallback) { const cb = () => { frame(); try { ev.requestVideoFrameCallback(cb) } catch (_) { } }; ev.requestVideoFrameCallback(cb) }
-const vs = ac.createBufferSource(); vs.buffer = mbuf; vs.connect(dest); active.add(vs);
-vs.start(0, Math.min(ev.currentTime, Math.max(0, mbuf.duration - 0.01)));
-ev.ontimeupdate = () => { const rp = ev.duration ? Math.min(98, Math.round(ev.currentTime / ev.duration * 100)) : 25; _0x1495(Math.max(25, rp)); log('Exporting dubbed video… ' + Math.round(ev.currentTime) + 's / ' + Math.round(ev.duration) + 's (real time, keep this tab open and in front)') };
-await new Promise((res, rej) => {
-let lastT = -1, lastChange = Date.now();
-const watch = setInterval(() => {
-if (ev.currentTime !== lastT) { lastT = ev.currentTime; lastChange = Date.now() }
-else if (Date.now() - lastChange > 10000) { clearInterval(watch); rej(new Error('The video stopped playing during export. Keep this tab visible and try again.')) }
-}, 1000);
-const done = fn => (...a) => { clearInterval(watch); fn(...a) };
-ev.onended = done(res);
-ev.onerror = done(() => rej(new Error('The video could not be decoded during export.')));
-rec.onerror = done(e => rej(new Error('Recorder error: ' + ((e.error && e.error.message) || e.error || 'unknown'))));
-});
-clearInterval(drv); clearInterval(drw);
-active.forEach(a => { a.onended = null; try { a.stop() } catch (_) { } }); active.clear();
-rec.stop(); await stopped;
-const blob = new Blob(chunks, { type: mime0.split(';')[0] });
-if (blob.size < 1024) throw new Error('The browser recorded no video frames. Keep this tab visible and in front, then try again (Chrome or Edge on a computer work best).');
-result = await _0x131f(blob, mime0.includes('mp4') ? 'mp4' : 'webm', handle); result.dur = ev.duration || ev0dur();
-}
+result = await _0x131f(rawExport.blob, rawExport.ext || 'mp4', handle);
+result.dur = rawExport.dur || durHint;
+rawExport = null;
 } catch (e) { log('⚠ Export failed: ' + (e && e.name ? e.name + ' – ' : '') + (e.message || e)); try { blog(String(e && e.stack || e).split('\n').slice(0, 4).join(' | '), 'w') } catch (_) { } }
-active.forEach(a => { a.onended = null; try { a.stop() } catch (_) { } }); active.clear();
-try { if (rec && rec.state !== 'inactive') rec.stop() } catch (_) { }
-clearInterval(drv); clearInterval(drw); busy(false); if (ev) ev.remove(); try { if (ac) ac.close() } catch (_) { } btn.disabled = false; $('replay').disabled = false; if ($('goWrap') && !$('goWrap').hidden) _0x14b7({ disabled: false });
+busy(false); btn.disabled = false; $('replay').disabled = false; if ($('goWrap') && !$('goWrap').hidden) _0x14b7({ disabled: false });
 if (result) _0x1352(result);
 }
 $('exp').onclick = _0x1341;
@@ -2333,23 +1973,28 @@ function triggerBlobSave(url, filename) {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename || makeExportFilename('mp4');
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.append(a);
   a.click();
-  a.remove();
+  // Defer node removal so Samsung Internet / Vivo / Oppo / Xiaomi DownloadManager captures the blob link cleanly
+  setTimeout(() => { try { a.remove(); } catch (_) {} }, 1500);
 }
 async function shareExportedVideo() {
-  if (!_lastExportedBlob || !navigator.canShare) return false;
+  if (!_lastExportedBlob || !navigator.share) return 'UNSUPPORTED';
   try {
-    const file = new File([_lastExportedBlob], _lastExportedName || makeExportFilename('mp4'), { type: _lastExportedBlob.type || 'video/mp4' });
-    if (navigator.canShare({ files: [file] })) {
-      await navigator.share({
-        files: [file],
-        title: 'Khmer Dubbed Video'
-      });
-      return true;
-    }
-  } catch (_) {}
-  return false;
+    const fname = _lastExportedName || makeExportFilename('mp4');
+    const file = new File([_lastExportedBlob], fname, { type: _lastExportedBlob.type || 'video/mp4' });
+    if (navigator.canShare && !navigator.canShare({ files: [file] })) return 'UNSUPPORTED';
+    await navigator.share({
+      files: [file],
+      title: 'TOLA Dubber PRO – Khmer Dubbed Video'
+    });
+    return 'SHARED';
+  } catch (err) {
+    if (err && err.name === 'AbortError') return 'CANCELLED';
+    return 'FAILED';
+  }
 }
 function _0x1352(r) {
 if (xUrl) URL.revokeObjectURL(xUrl); xUrl = URL.createObjectURL(r.blob);
@@ -2360,39 +2005,46 @@ $('xinfo').textContent = r.name + ' · ' + (r.blob.size / 1048576).toFixed(1) + 
 $('xopen').href = xUrl; $('xopen').dataset.n = r.name;
 const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isAndroid = /Android/i.test(navigator.userAgent);
-const shareBtn = $('xshare');
+const isAndroidWebView = isAndroid && /;\s*wv\b|FBAN|FBAV|Instagram|Telegram|musical_ly|BytedanceWebview/i.test(navigator.userAgent);
+const dlBtn = $('xdownload');
+const chromeLink = $('xOpenChromeLink');
+if (chromeLink) {
+  if (isAndroidWebView) {
+    chromeLink.href = 'intent://' + window.location.href.replace(/^https?:\/\//, '') + '#Intent;scheme=https;package=com.android.chrome;end';
+    chromeLink.style.display = 'block';
+  } else {
+    chromeLink.style.display = 'none';
+  }
+}
 if (isIos) {
-  $('xwhere').textContent = '📲 សម្រាប់ iPhone: ចុចប៊ូតុងខាងក្រោម ឬចុចសញ្ញា Share [↑] នៅខាងក្រោម Safari រួចជ្រើសរើស "Save Video" ដើម្បីចូល Photos App។';
-  $('xsave').innerHTML = '📲 Save Video ចូល Photos (iPhone)';
-  if (shareBtn) shareBtn.style.display = 'none';
+  $('xwhere').textContent = '📲 សម្រាប់ iPhone: ចុច "Save / Share Video" ខាងក្រោម រួចជ្រើសរើស "Save Video" ដើម្បីរក្សាទុកចូល Photos App។';
+  $('xsave').innerHTML = '📲 Save / Share Video (Photos)';
+  if (dlBtn) dlBtn.style.display = 'block';
 } else if (isAndroid) {
-  $('xwhere').textContent = '📲 វីដេអូត្រូវបានទាញយកចូលថត Download រួចរាល់! ប្រព័ន្ធ Android នឹងបង្ហាញក្នុង Gallery (Albums → Download / Videos) ដោយស្វ័យប្រវត្តិ។ បើមិនទាន់ឃើញ សូមចុច "Save Video" ខាងក្រោមម្ដងទៀត។';
-  $('xsave').innerHTML = '💾 Save Video ចូលទូរសព្ទ (Download → Gallery)';
-  let canShareFile = false;
-  try {
-    const tf = new File([r.blob], r.name || 'video.mp4', { type: r.blob.type || 'video/mp4' });
-    canShareFile = !!(navigator.canShare && navigator.canShare({ files: [tf] }));
-  } catch (_) {}
-  if (shareBtn) shareBtn.style.display = canShareFile ? 'block' : 'none';
+  $('xwhere').textContent = '📲 វីដេអូ MP4 ត្រូវបានទាញយកស្វ័យប្រវត្តិរួចហើយ (នៅក្នុង Files / Downloads ឬ Gallery → Albums → Download)។ បងក៏អាចចុច "Save / Share Video" ដើម្បីរក្សាទុក ឬផ្ញើទៅ Gallery / Telegram / TikTok ភ្លាមៗ!';
+  $('xsave').innerHTML = '📲 Save / Share Video';
+  if (dlBtn) dlBtn.style.display = 'block';
 } else {
-  $('xwhere').textContent = 'Your video was ' + r.where + '. ' + (r.handle ? '' : 'Websites can’t open folders for you: in Chrome or Edge press Ctrl+J (⌘+Shift+J on Mac) and click “Show in folder”.');
-  $('xsave').innerHTML = '💾 Save Video';
-  if (shareBtn) shareBtn.style.display = 'none';
+  $('xwhere').textContent = 'Your MP4 video was ' + r.where + '. ' + (r.handle ? '' : 'In Chrome or Edge press Ctrl+J (⌘+Shift+J on Mac) and click “Show in folder”.');
+  $('xsave').innerHTML = '📲 Save / Share Video';
+  if (dlBtn) dlBtn.style.display = 'block';
 }
 $('xmod').classList.add('on'); confetti(); setTimeout(confetti, 700); setTimeout(confetti, 1400);
 }
 $('xsave').onclick = async () => {
-  const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (isIos && await shareExportedVideo()) return;
+  const status = await shareExportedVideo();
+  if (status === 'SHARED' || status === 'CANCELLED') return;
   const dlUrl = _lastExportedBlob ? URL.createObjectURL(_lastExportedBlob) : xUrl;
   triggerBlobSave(dlUrl, _lastExportedName || $('xopen').dataset.n || makeExportFilename('mp4'));
-  if (_lastExportedBlob && dlUrl !== xUrl) setTimeout(() => { try { URL.revokeObjectURL(dlUrl); } catch (_) {} }, 60000);
-  toast('✓ កំពុងរក្សាទុកវីដេអូចូល Download → Gallery...');
+  if (_lastExportedBlob && dlUrl !== xUrl) setTimeout(() => { try { URL.revokeObjectURL(dlUrl); } catch (_) {} }, 120000);
+  toast('✓ កំពុងទាញយក MP4 ចូលទូរសព្ទ...');
 };
-if ($('xshare')) {
-  $('xshare').onclick = async () => {
-    const ok = await shareExportedVideo();
-    if (!ok) toast('ឧបករណ៍នេះមិនគាំទ្រការ Share ផ្ទាល់ទេ');
+if ($('xdownload')) {
+  $('xdownload').onclick = () => {
+    const dlUrl = _lastExportedBlob ? URL.createObjectURL(_lastExportedBlob) : xUrl;
+    triggerBlobSave(dlUrl, _lastExportedName || $('xopen').dataset.n || makeExportFilename('mp4'));
+    if (_lastExportedBlob && dlUrl !== xUrl) setTimeout(() => { try { URL.revokeObjectURL(dlUrl); } catch (_) {} }, 120000);
+    toast('✓ កំពុងទាញយក MP4 ចូលថត Downloads...');
   };
 }
 $('xclose').onclick = () => $('xmod').classList.remove('on');

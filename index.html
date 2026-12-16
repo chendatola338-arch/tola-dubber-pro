@@ -238,12 +238,7 @@
                 </button>
               </div>
               <div class="sub-burn-row">
-                <label class="bgm-toggle">
-                  <input type="checkbox" id="burnSubs" data-save="" />
-                  <span class="bgm-ico" aria-hidden="true">📝</span>
-                  <span class="bgm-title">ដាក់អក្សរខ្មែរជាប់ក្នុងវីដេអូពេល Export (Burn Khmer Subtitles)</span>
-                </label>
-                <span class="tag sub-burn-note">✓ អក្សរពេញលេញ (បិទបើចង់ Export លឿន 2–5s)</span>
+                <span class="tag sub-burn-note">⚡ Direct Stream Copy MP4 (គុណភាពដើម 100% · Export លឿន 2–5s · AAC 192kbps)</span>
               </div>
             </div>
             <div class="cta-split" id="goWrap">
@@ -889,13 +884,16 @@ Hello everyone, welcome back.">
       </h3>
       <p id="xinfo">
       </p>
-      <a class="tg" id="xopen" rel="noopener" target="_blank">▶ Open exported video</a>
+      <a class="tg" id="xopen" rel="noopener" target="_blank">▶ Open / Preview Video</a>
       <button class="b" id="xsave" type="button" style="width:100%;margin-top:10px">
-        ⬇ Save another copy
+        📲 Save / Share Video
       </button>
-      <button class="b" id="xshare" type="button" style="width:100%;margin-top:8px;display:none;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16)">
-        📤 Share (Telegram / TikTok / Facebook)
+      <button class="b" id="xdownload" type="button" style="width:100%;margin-top:8px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16)">
+        ⬇ Download MP4 to Device
       </button>
+      <a id="xOpenChromeLink" href="#" style="display:none;margin-top:8px;padding:10px 14px;border-radius:12px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);color:#7dd3fc;font-size:13px;font-weight:700;text-decoration:none;text-align:center;">
+        🌐 បើកក្នុង Google Chrome (សម្រាប់ទាញយកលឿន)
+      </a>
       <p class="note" id="xwhere" style="margin-top:12px">
       </p>
       <button class="mclose" id="xclose" type="button">
@@ -1130,7 +1128,7 @@ Hello everyone, welcome back.">
 
   <div class="toast" id="toast">
   </div>
-  <script src="app.js?v=yin_gender_fix_v66"></script>
+  <script src="app.js?v=worker_streamcopy_v67"></script>
   <script>
     (function () {
       const vol = document.getElementById('vol');
