@@ -2582,22 +2582,26 @@ let _cachedPcm = null;
 
 function detectPitchF0(pcm, sampleRate = 16000) {
   if (!pcm || pcm.length < 512) return 0;
-  // Analyze up to 1.2s from middle of utterance for stable multi-frame F0 pitch detection
+  // Analyze up to 1.2s from middle of utterance for YIN CMNDF fundamental pitch detection
   const maxSamples = 19200;
   const startOff = pcm.length > maxSamples ? Math.floor((pcm.length - maxSamples) / 2) : 0;
   const rawView = pcm.length > maxSamples ? pcm.subarray(startOff, startOff + maxSamples) : pcm;
 
-  // 1st-order pre-emphasis suppresses low-frequency BGM drums/rumble & prevents octave-halving (220Hz -> 110Hz)
+  // Gentle 100Hz high-pass DC/rumble filter without boosting 2nd/3rd harmonics on male voices
   const view = new Float32Array(rawView.length);
+  let prevX = rawView[0], prevY = 0;
   view[0] = rawView[0];
   for (let i = 1; i < rawView.length; i++) {
-    view[i] = rawView[i] - 0.93 * rawView[i - 1];
+    const x = rawView[i];
+    const y = x - prevX + 0.94 * prevY;
+    view[i] = y;
+    prevX = x; prevY = y;
   }
 
   const winSize = 400; // 25ms window
   const hopSize = 480; // 30ms hop
-  const minLag = Math.floor(sampleRate / 340); // ~47 (340 Hz max)
-  const maxLag = Math.floor(sampleRate / 75);  // ~213 (75 Hz min)
+  const minLag = Math.floor(sampleRate / 330); // ~48 (330 Hz max)
+  const maxLag = Math.floor(sampleRate / 70);  // ~228 (70 Hz min)
   const pitches = [];
 
   let maxEnergy = 0;
@@ -2613,40 +2617,45 @@ function detectPitchF0(pcm, sampleRate = 16000) {
     for (let j = 0; j < winSize; j += 2) e0 += view[i + j] * view[i + j];
     if (e0 < energyThresh || e0 < 0.0001) continue;
 
-    const corrs = new Float32Array(maxLag + 1);
-    let globalBest = 0;
-    for (let lag = minLag; lag <= maxLag; lag++) {
-      let c = 0, eLag = 0;
+    // YIN Cumulative Mean Normalized Difference Function (prevents both octave-halving & male 2nd-harmonic doubling)
+    const cmndf = new Float32Array(maxLag + 1);
+    cmndf[0] = 1;
+    let runningSum = 0;
+    for (let tau = 1; tau <= maxLag; tau++) {
+      let d = 0;
       for (let j = 0; j < winSize; j += 2) {
-        const v1 = view[i + j];
-        const v2 = view[i + j + lag];
-        c += v1 * v2;
-        eLag += v2 * v2;
+        const delta = view[i + j] - view[i + j + tau];
+        d += delta * delta;
       }
-      const norm = c / Math.sqrt(Math.max(1e-7, e0 * eLag));
-      corrs[lag] = norm;
-      if (norm > globalBest) globalBest = norm;
+      runningSum += d;
+      cmndf[tau] = runningSum > 0 ? (d * tau) / runningSum : 1;
     }
 
-    if (globalBest < 0.58) continue;
-
-    // Anti-octave-halving first-peak rule: choose the SMALLEST lag (highest F0) achieving >= 88% of global peak
-    const peakCut = Math.max(0.58, globalBest * 0.88);
-    let chosenLag = 0;
-    for (let lag = minLag + 1; lag < maxLag; lag++) {
-      if (corrs[lag] >= peakCut && corrs[lag] >= corrs[lag - 1] && corrs[lag] >= corrs[lag + 1]) {
-        chosenLag = lag;
+    let bestTau = 0;
+    for (let tau = minLag; tau < maxLag; tau++) {
+      if (cmndf[tau] < 0.22 && cmndf[tau] <= cmndf[tau - 1] && cmndf[tau] < cmndf[tau + 1]) {
+        bestTau = tau;
         break;
       }
     }
-    if (chosenLag > 0) {
-      pitches.push(sampleRate / chosenLag);
+    if (!bestTau) {
+      let minVal = 1;
+      for (let tau = minLag; tau <= maxLag; tau++) {
+        if (cmndf[tau] < minVal) { minVal = cmndf[tau]; bestTau = tau; }
+      }
+      if (minVal > 0.35) bestTau = 0;
+    }
+    if (bestTau > 0 && bestTau * 2 <= maxLag && cmndf[bestTau] > 0.10 && cmndf[bestTau * 2] < cmndf[bestTau] * 0.45) {
+      bestTau = bestTau * 2;
+    }
+    if (bestTau > 0) {
+      pitches.push(sampleRate / bestTau);
     }
   }
 
   if (!pitches.length) return 0;
   pitches.sort((a, b) => a - b);
-  return pitches[Math.floor(pitches.length * 0.55)];
+  return pitches[Math.floor(pitches.length * 0.5)];
 }
 
 async function listenNisay(resumed) {
@@ -2879,8 +2888,8 @@ async function listenNisay(resumed) {
           const eIdx = Math.min(_cachedPcm.length, Math.floor(eSec * 16000));
           if (eIdx > sIdx + 512) {
             pitch = Math.round(detectPitchF0(_cachedPcm.subarray(sIdx, eIdx)));
-            if (pitch >= 175) acousticGender = 'f';
-            else if (pitch >= 75 && pitch <= 145) acousticGender = 'm';
+            if (pitch >= 185) acousticGender = 'f';
+            else if (pitch >= 70 && pitch <= 145) acousticGender = 'm';
           }
         }
 
@@ -2953,9 +2962,10 @@ async function listenNisay(resumed) {
 // INTELLIGENT DRAMA GENDER DETECTION ENGINE
 // ==========================================
 
-const FEMALE_VOCATIVES = /(?:姑娘|小姐|夫人|娘子|老婆|妹妹|表妹|师妹|爱妃|丫头|美女|岳母|母亲|娘|娘亲|婆婆|姑姑|大娘|大姐|弟妹|嫂子|嫂嫂|他娘|媳妇|妖女|魔女|仙子|仙女|郡主|公主|皇后|贵妃|侧妃|丫鬟|小妞|妹子|丈母娘|女施主|爱妻|皇妹|ผู้หญิง|អ្នកនាង|អូន(?:សម្លាញ់|សំលាញ់|អើយ|ឯង)?|ប្រពន្ធ(?:សម្លាញ់|សំលាញ់|ខ្ញុំ|អើយ)?|ប្អូនស្រី(?:សម្លាញ់)?|កញ្ញា|នាងតូច|ម៉ែវា|នាងល្អិត|ស្រីស្អាត|ម៉ែ|ម្ដាយ|អ្នកម្តាយ|យាយ|មីង|អ៊ំស្រី|ព្រះនាង|ម្ចាស់ក្សត្រី|ព្រះមហេសី|អ្នកស្រី)/;
-const MALE_VOCATIVES = /(?:夫君|相公|少爷|公子|王爷|陛下|皇上|圣上|万岁|哥哥|表哥|师兄|老公|爹|父亲|爹爹|爷爷|叔叔|舅舅|掌门|大哥|二哥|三哥|四哥|五哥|侯爷|殿下|督主|师父|师尊|义父|臭男人|死鬼|他爹|叔父|伯父|岳父|郎君|郎主|将军|大人|兄弟|男施主|皇兄|爱卿|ប្តី|ប្ដី|លោកប្តី|លោកប្ដី|ប្តីសម្លាញ់|ប្ដីសម្លាញ់|ប្តីអើយ|ប្ដីអើយ|បង(?:សម្លាញ់|សំលាញ់|អើយ|ប្រុស|ឯង)?|លោកបង|លោកម្ចាស់|ព្រះស្វាមី|ព្រះអង្គ|លោកប្រុស|អ្នកប្រុស|លោកតា|ពូ|លោកពូ|ឪវា|លោកឪពុក|ពុក|ប៉ា|មេបញ្ជាការ|លោកគ្រូ|ព្រះរាជា|ព្រះរាជបុត្រ|ព្រះអង្គម្ចាស់)/;
-const FEMALE_SELF = /(?:臣妾|本宫|妾身|小女|小女子|奴婢|奴家|为妻|为母|哀家|老娘|本姑娘|小妹|妹妹我|姑娘我|娘子我|姑奶奶|我老公|我丈夫|我夫君|ខ្ញុំជាស្រី|ខ្ញុំជាស្ត្រី|ខ្ញុំជាកូនស្រី|ខ្ញុំម្ចាស់ជាស្រី|ខ្ញុំម្ចាស់ជាស្នំ|ខ្ញុំជាម្តាយ|ខ្ញុំជាម្ដាយ|ខ្ញុំជាប្រពន្ធ|ខ្ញុំជាភរិយា|ប្តីខ្ញុំ|ប្ដីខ្ញុំ|ប្តីរបស់ខ្ញុំ|ប្ដីរបស់ខ្ញុំ)/;
+// Only match UNAMBIGUOUS spouse vocatives & gender self-identities (never titles like 少爷/大哥/兄弟/王爷/陛下/បង that men say!)
+const FEMALE_VOCATIVES = /(?:老婆|娘子|爱妻|ប្រពន្ធ(?:សម្លាញ់|សំលាញ់|ខ្ញុំ|អើយ))/;
+const MALE_VOCATIVES = /(?:夫君|相公|老公|郎君|លោកប្តី|លោកប្ដី|ប្តី(?:សម្លាញ់|សំលាញ់|អើយ)|ប្ដី(?:សម្លាញ់|សំលាញ់|អើយ))/;
+const FEMALE_SELF = /(?:臣妾|本宫|妾身|小女|小女子|奴婢|奴家|为妻|为母|哀家|老娘|本姑娘|小妹我|妹妹我|姑娘我|娘子我|姑奶奶|我老公|我丈夫|我夫君|ខ្ញុំជាស្រី|ខ្ញុំជាស្ត្រី|ខ្ញុំជាកូនស្រី|ខ្ញុំម្ចាស់ជាស្រី|ខ្ញុំម្ចាស់ជាស្នំ|ខ្ញុំជាម្តាយ|ខ្ញុំជាម្ដាយ|ខ្ញុំជាប្រពន្ធ|ខ្ញុំជាភរិយា|ប្តីខ្ញុំ|ប្ដីខ្ញុំ|ប្តីរបស់ខ្ញុំ|ប្ដីរបស់ខ្ញុំ)/;
 const MALE_SELF = /(?:朕|本王|本少爷|老子|微臣|末将|贫僧|为夫|为父|老夫|在下|俺|本官|卑职|小婿|本座|为师|本帅|兄弟我|老子我|小僧|老道|老朽|为兄|我老婆|我妻子|我媳妇|ខ្ញុំជាបុរស|ខ្ញុំជាប្រុស|ខ្ញុំជាកូនប្រុស|ខ្ញុំម្ចាស់ជាមេទ័ព|ខ្ញុំជាប្តី|ខ្ញុំជាប្ដី|ខ្ញុំជាឪពុក|ខ្ញុំជាបងប្រុស|ប្រពន្ធខ្ញុំ|ប្រពន្ធរបស់ខ្ញុំ|ភរិយាខ្ញុំ)/;
 
 function inferDramaGender(origText, kmText) {
@@ -3020,28 +3030,25 @@ function resolveSegmentGenders(segments) {
     const sttG = (s._sttGender === 'f' || s._sttGender === 'm') ? s._sttGender : '';
     const semG = inferDramaGender(orig, s.km);
     const pitch = s.pitch || 0;
-    const strongPitchG = pitch >= 188 ? 'f' : (pitch >= 75 && pitch <= 138) ? 'm' : '';
-    const medPitchG = pitch >= 175 ? 'f' : (pitch >= 75 && pitch <= 148) ? 'm' : '';
+    const strongPitchG = pitch >= 205 ? 'f' : (pitch >= 70 && pitch <= 138) ? 'm' : '';
+    const medPitchG = pitch >= 185 ? 'f' : (pitch >= 70 && pitch <= 148) ? 'm' : '';
 
     if (semG === 'f' || semG === 'm') {
-      // Explicit drama vocative / self-identity (e.g. 老婆 -> m, 老公 -> f)
+      // Explicit spouse/self-identity proof (e.g. 老婆 -> m, 老公 -> f, 本王 -> m, 臣妾 -> f)
       s.g = semG;
       s._aiGender = semG;
       s._gConf = 'semantic';
-    } else if (strongPitchG && (!aiG || aiG === strongPitchG || sttG === strongPitchG)) {
-      // Strong real audio vocal pitch confirmed or uncontested
-      s.g = strongPitchG;
-      s._gConf = 'acoustic_strong';
-    } else if (strongPitchG && aiG && aiG !== strongPitchG) {
-      // Real voice pitch clearly Female (>=188Hz) or clearly Male (<=138Hz) overrides ungrounded neutral text guesses
-      s.g = strongPitchG;
-      s._gConf = 'acoustic_strong';
-    } else if (sttG && (!aiG || aiG === sttG)) {
-      s.g = sttG;
-      s._gConf = 'stt_explicit';
-    } else if (aiG) {
+    } else if (aiG && (!medPitchG || aiG === medPitchG || !strongPitchG)) {
+      // Trust story-aware AI gender unless acoustic pitch is unmistakably extreme (>=205Hz F0 or <=138Hz F0)
       s.g = aiG;
       s._gConf = medPitchG === aiG ? 'ai_acoustic' : 'ai_explicit';
+    } else if (strongPitchG) {
+      // Unmistakable YIN F0 pitch overrides when AI didn't know or guessed opposite
+      s.g = strongPitchG;
+      s._gConf = 'acoustic_strong';
+    } else if (sttG) {
+      s.g = sttG;
+      s._gConf = 'stt_explicit';
     } else if (medPitchG) {
       s.g = medPitchG;
       s._gConf = 'pitch_med';
@@ -3101,7 +3108,7 @@ async function translateNisay() {
   if (!total) return;
 
   log('NISAY Turbo AI is analyzing characters & translating ' + total + ' lines...');
-  const batchSize = 18; // High-throughput 18-line batches: most short clips finish in 1 single request!
+  const batchSize = 24; // Larger 24-line batches give AI fuller scene conversation context to track male/female speakers
   const batches = [];
   for (let p = 0; p < total; p += batchSize) {
     batches.push(need.slice(p, p + batchSize));
@@ -3113,11 +3120,11 @@ async function translateNisay() {
   const fastSystemPrompt = 'You are a Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
     'Translate EVERY line completely into natural spoken Khmer ONLY (ZERO Chinese/English/CJK characters left in "km", NO extra spaces between Khmer words). ' +
     'Each input item has "t" (dialogue), "v" (measured vocal pitch hint from original audio), and "gap" (seconds since previous line). ' +
-    'Detect speaker gender: "m" for Male, "f" for Female using BOTH story semantics AND the real vocal hint "v": ' +
-    '1. Addressing a wife/woman (老婆, 姑娘, 小姐, 夫人, 妹妹, អូន, ប្រពន្ធ) -> speaker is "m". ' +
-    '2. Addressing a husband/man (老公, 夫君, 少爷, 公子, 哥哥, ប្តី, បង, លោកម្ចាស់) -> speaker is "f". ' +
+    'Detect speaker gender ACCURATELY ("m" for Male, "f" for Female) by following the conversation scene + vocal hint "v": ' +
+    '1. Addressing a wife (老婆, 娘子, 爱妻) -> "m"; Addressing a husband (老公, 夫君, 相公) -> "f". ' +
+    '2. Male titles like 少爷, 公子, 王爷, 陛下, 将军, 大人, 大哥, 兄弟, 老板, 先生, 师父, 爹 are VERY OFTEN spoken by MALE bodyguards, assistants, brothers, friends, or sons — DO NOT assume female unless context/voice clearly shows a woman! ' +
     '3. Male self-identity (本王, 老子, 朕, 为夫) -> "m"; Female self-identity (臣妾, 本宫, 小女子, 老娘) -> "f". ' +
-    '4. When dialogue text is neutral, trust the measured acoustic vocal hint "v" (female_voice_* -> "f", male_voice_* -> "m") and speaker continuity across short gaps. ' +
+    '4. Strongly use the measured vocal pitch hint "v" (male_voice_* -> "m", female_voice_* -> "f") when speaker gender is not obvious from words alone. ' +
     'Return ONLY a valid JSON array with exact length and indices: [{"i":0,"g":"m"|"f","km":"..."}]';
 
   const dramaDubContext = 'CHINESE DRAMA DUBBING: Translate 100% into natural spoken Khmer with zero Chinese characters remaining. Prefix EVERY line with [ប្រុស] for male or [ស្រី] for female.';
@@ -3151,8 +3158,8 @@ async function translateNisay() {
       const prevSeg = segId > 0 ? segs[segId - 1] : null;
       const gap = prevSeg ? Number(Math.max(0, seg.t - (prevSeg.e || prevSeg.t)).toFixed(2)) : 0;
       const hint = seg._sttGender ? (seg._sttGender === 'f' ? 'female_stt' : 'male_stt')
-        : seg.pitch >= 175 ? ('female_voice_' + seg.pitch + 'Hz')
-        : (seg.pitch >= 75 && seg.pitch <= 145) ? ('male_voice_' + seg.pitch + 'Hz')
+        : seg.pitch >= 185 ? ('female_voice_' + seg.pitch + 'Hz')
+        : (seg.pitch >= 70 && seg.pitch <= 145) ? ('male_voice_' + seg.pitch + 'Hz')
         : 'unknown';
       return { i: idx, t: seg.text, v: hint, gap };
     });
