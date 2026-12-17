@@ -330,10 +330,13 @@ async function encodeAudioOnlyAacWithFFmpeg(c0, c1, len, sr, fileForOrigDecode, 
     }
 
     postProgress(36, 'Encoding 192kbps stereo AAC audio…');
-    const wavBytes = encodeStereoWavBytes(c0, c1, len, sr);
-    c0 = null;
-    c1 = null;
-    core.FS.writeFile('/tmp/mixed.wav', wavBytes);
+    {
+      let wavBytes = encodeStereoWavBytes(c0, c1, len, sr);
+      c0 = null;
+      c1 = null;
+      core.FS.writeFile('/tmp/mixed.wav', wavBytes);
+      wavBytes = null;
+    }
 
     core.reset();
     const code = core.exec(
@@ -395,20 +398,40 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
     if (vGain > 0.001) {
       const atrk = await input.getPrimaryAudioTrack();
       if (atrk) {
-        if ((await atrk.canDecode()) && m.AudioBufferSink) {
-          const asink = new m.AudioBufferSink(atrk);
-          const gainAt = makeDuckLookup(isBgmActive ? speechWindows : [], vGain);
-          let lastAudioPct = 14;
-          for await (const item of asink.buffers()) {
-            const b = item.buffer;
-            const bCh = b.numberOfChannels;
-            const b0 = b.getChannelData(0);
-            const b1 = bCh > 1 ? b.getChannelData(1) : b0;
-            mixChunkIntoStereo(c0, c1, len, sr, b0, b1, b.sampleRate, b.length, item.timestamp, gainAt);
-            const ap = Math.min(24, 14 + Math.round((item.timestamp / dur) * 10));
-            if (ap > lastAudioPct) {
-              lastAudioPct = ap;
-              postProgress(ap, 'Mixing original BGM audio… ' + ap + '%');
+        if ((await atrk.canDecode()) && m.AudioSampleSink) {
+          try {
+            // AudioSampleSink works inside Web Workers (unlike AudioBufferSink which calls window-only AudioBuffer!)
+            const asink = new m.AudioSampleSink(atrk);
+            const gainAt = makeDuckLookup(isBgmActive ? speechWindows : [], vGain);
+            let lastAudioPct = 14;
+            for await (const smp of asink.samples()) {
+              try {
+                const nCh = smp.numberOfChannels || 1;
+                const bLen = smp.numberOfFrames;
+                const bSr = smp.sampleRate;
+                const ts = smp.timestamp;
+                const b0 = new Float32Array(smp.allocationSize({ planeIndex: 0, format: 'f32-planar' }) / 4);
+                smp.copyTo(b0, { planeIndex: 0, format: 'f32-planar' });
+                let b1 = b0;
+                if (nCh > 1) {
+                  b1 = new Float32Array(smp.allocationSize({ planeIndex: 1, format: 'f32-planar' }) / 4);
+                  smp.copyTo(b1, { planeIndex: 1, format: 'f32-planar' });
+                }
+                mixChunkIntoStereo(c0, c1, len, sr, b0, b1, bSr, bLen, ts, gainAt);
+                const ap = Math.min(24, 14 + Math.round((ts / dur) * 10));
+                if (ap > lastAudioPct) {
+                  lastAudioPct = ap;
+                  postProgress(ap, 'Mixing original BGM audio… ' + ap + '%');
+                }
+              } finally {
+                try { smp.close(); } catch (_) {}
+              }
+            }
+          } catch (audErr) {
+            if (!aacCfg) {
+              needFFmpegOrigDecode = true;
+            } else {
+              throw new Error('NEEDS_FFMPEG: ' + (audErr && audErr.message || audErr));
             }
           }
         } else if (!aacCfg) {
@@ -436,7 +459,7 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
     postLog('Exporting MP4 via Web Worker: 100% lossless video copy + AAC ' + (aacCfg ? Math.round(aacCfg.bitrate / 1000) : 192) + 'k audio…');
 
     const t0 = performance.now();
-    const usePagedOut = !!(m.StreamTarget && typeof WritableStream !== 'undefined' && (file.size > 20 * 1024 * 1024 || dur > 60));
+    const usePagedOut = !!(m.StreamTarget && typeof WritableStream !== 'undefined');
     const fmt = new m.Mp4OutputFormat(usePagedOut ? { fastStart: false } : {});
     const paged = usePagedOut ? createPagedTarget(m, 'video/mp4') : null;
     const out = new m.Output({ format: fmt, target: paged ? paged.target : new m.BufferTarget() });
@@ -580,10 +603,13 @@ async function runFFmpegStreamCopy(job) {
     }
 
     postProgress(45, 'Preparing 192kbps stereo AAC audio…');
-    const wavBytes = encodeStereoWavBytes(c0, c1, len, targetSr);
-    c0 = null;
-    c1 = null;
-    core.FS.writeFile('/tmp/mixed.wav', wavBytes);
+    {
+      let wavBytes = encodeStereoWavBytes(c0, c1, len, targetSr);
+      c0 = null;
+      c1 = null;
+      core.FS.writeFile('/tmp/mixed.wav', wavBytes);
+      wavBytes = null;
+    }
 
     let lastPct = 50;
     core.setProgress(({ progress }) => {

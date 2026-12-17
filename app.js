@@ -1703,7 +1703,7 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
     }
     let worker = null;
     try {
-      worker = new Worker('./export-worker.js?v=ios_oom_fix_v68', { type: 'module' });
+      worker = new Worker('./export-worker.js?v=worker_samplesink_v70', { type: 'module' });
     } catch (err) {
       reject(new Error('WORKER_UNAVAILABLE'));
       return;
@@ -1911,7 +1911,7 @@ v.pause(); _0x12b9(); dubbing = false;
 let result = null;
 try {
 log('Preparing Khmer voice track…'); _0x1495(6);
-const targetSr = 48000;
+const targetSr = 24000;
 let voice = await _0x1264(await _0x1297(), ev0dur(), targetSr);
 const voiceFloat32 = new Float32Array(voice.getChannelData(0));
 const voiceSr = voice.sampleRate;
