@@ -408,12 +408,19 @@
       <div id="loginErr" class="notice err" style="display:none;"></div>
       <div class="field">
         <label for="adminPassInput">ពាក្យសម្ងាត់ Admin</label>
-        <input id="adminPassInput" class="input" type="password" placeholder="បញ្ចូលពាក្យសម្ងាត់ Admin..." autocomplete="current-password" />
+        <div style="position:relative;">
+          <input id="adminPassInput" class="input" type="password" placeholder="បញ្ចូលពាក្យសម្ងាត់ Admin..." autocomplete="current-password" style="padding-right:42px;" />
+          <button id="togglePassBtn" type="button" title="បង្ហាញ / លាក់ពាក្យសម្ងាត់" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;border:none;color:var(--dim);cursor:pointer;font-size:16px;padding:4px 6px;">👁️</button>
+        </div>
       </div>
       <div class="field">
         <label for="workerBaseInput">តំណ API (Cloudflare Worker)</label>
         <input id="workerBaseInput" class="input" type="url" value="https://autumn-smoke-5a70.chendatola338.workers.dev" />
       </div>
+      <label style="display:flex;align-items:center;gap:9px;font-size:13px;color:var(--dim);cursor:pointer;margin:2px 0 16px;user-select:none;">
+        <input id="rememberPassChk" type="checkbox" checked style="width:17px;height:17px;accent-color:#00CFFF;cursor:pointer;" />
+        <span>ចងចាំពាក្យសម្ងាត់លើឧបករណ៍នេះ (មិនបាច់វាយដដែលៗ)</span>
+      </label>
       <button id="loginBtn" class="btn btn-primary" type="button" style="width:100%;justify-content:center;padding:12px;">
         ចូលមើលទិន្នន័យសមាជិក
       </button>
@@ -511,6 +518,8 @@
     (function () {
       const $ = id => document.getElementById(id);
       const PASS_KEY = 'tola_admin_pass_sess';
+      const REMEMBER_PASS_KEY = 'tola_admin_pass_saved';
+      const REMEMBER_CHK_KEY = 'tola_admin_remember';
       const WORKER_KEY = 'tola_payway_proxy_url';
       const DEFAULT_WORKER = 'https://autumn-smoke-5a70.chendatola338.workers.dev';
 
@@ -601,6 +610,13 @@
 
           try {
             sessionStorage.setItem(PASS_KEY, adminPass);
+            const remember = $('rememberPassChk') && $('rememberPassChk').checked;
+            localStorage.setItem(REMEMBER_CHK_KEY, remember ? '1' : '0');
+            if (remember) {
+              localStorage.setItem(REMEMBER_PASS_KEY, adminPass);
+            } else {
+              localStorage.removeItem(REMEMBER_PASS_KEY);
+            }
             if (workerBase !== DEFAULT_WORKER) localStorage.setItem(WORKER_KEY, workerBase);
           } catch (_) {}
 
@@ -613,14 +629,17 @@
           }
           if ($('dashView').style.display === 'none') {
             $('loginErr').textContent = err.status === 401
-              ? '❌ Admin Password មិនត្រឹមត្រូវទេ!'
+              ? '❌ ពាក្យសម្ងាត់ Admin មិនត្រឹមត្រូវទេ!'
               : ('⚠ ' + err.message);
             $('loginErr').style.display = 'block';
           } else {
             toast('⚠ ' + err.message);
           }
           if (err.status === 401) {
-            try { sessionStorage.removeItem(PASS_KEY); } catch (_) {}
+            try {
+              sessionStorage.removeItem(PASS_KEY);
+              localStorage.removeItem(REMEMBER_PASS_KEY);
+            } catch (_) {}
           }
         } finally {
           if (btn) btn.disabled = false;
@@ -772,11 +791,22 @@
         if (e.key === 'Enter') $('loginBtn').click();
       });
 
+      $('togglePassBtn').addEventListener('click', () => {
+        const inp = $('adminPassInput');
+        if (!inp) return;
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        $('togglePassBtn').textContent = show ? '🙈' : '👁️';
+      });
+
       $('logoutBtn').addEventListener('click', () => {
         adminPass = '';
         dashboardData = null;
         clearInterval(refreshTimer);
-        try { sessionStorage.removeItem(PASS_KEY); } catch (_) {}
+        try {
+          sessionStorage.removeItem(PASS_KEY);
+          localStorage.removeItem(REMEMBER_PASS_KEY);
+        } catch (_) {}
         $('dashView').style.display = 'none';
         $('refreshBtn').style.display = 'none';
         $('addMemberBtn').style.display = 'none';
@@ -826,16 +856,20 @@
         }
       });
 
-      // Auto-restore session login if present in sessionStorage
+      // Auto-restore login if remembered in localStorage or active in sessionStorage
       try {
         const savedWorker = localStorage.getItem(WORKER_KEY);
         if (savedWorker && savedWorker.startsWith('http')) {
           workerBase = savedWorker.replace(/\/$/, '');
           $('workerBaseInput').value = workerBase;
         }
-        const savedPass = sessionStorage.getItem(PASS_KEY);
+        if ($('rememberPassChk')) {
+          $('rememberPassChk').checked = localStorage.getItem(REMEMBER_CHK_KEY) !== '0';
+        }
+        const savedPass = sessionStorage.getItem(PASS_KEY) || localStorage.getItem(REMEMBER_PASS_KEY);
         if (savedPass) {
           adminPass = savedPass;
+          $('adminPassInput').value = savedPass;
           loadMembers(true);
         }
       } catch (_) {}
