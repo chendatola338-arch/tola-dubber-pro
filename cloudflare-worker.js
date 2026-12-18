@@ -849,12 +849,343 @@ async function handleVoices() {
   }
 }
 
+// --- Admin Member Tracking & VIP Sync (Cloudflare KV) ---
+function getVipKv(env) {
+  return (env && (env.VIP_KV || env.KV || env.MEMBERS_KV)) || null;
+}
+
+function parseAdminSecret(request) {
+  const hdr = request.headers.get("x-admin-password") || "";
+  if (hdr) return hdr.trim();
+  const auth = request.headers.get("authorization") || "";
+  if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
+  return "";
+}
+
+function requireAdminAuth(request, env) {
+  const expected = env && typeof env.ADMIN_PASSWORD === "string" ? env.ADMIN_PASSWORD.trim() : "";
+  if (!expected) {
+    return errorResponse(503, "ADMIN_PASSWORD_NOT_SET", "Please set ADMIN_PASSWORD in Cloudflare Worker Variables and Secrets.");
+  }
+  const provided = parseAdminSecret(request);
+  if (!provided || provided !== expected) {
+    return errorResponse(401, "UNAUTHORIZED", "Invalid admin password.");
+  }
+  return null;
+}
+
+async function listAllKvMetadata(kv, prefix) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < 10; page++) {
+    const res = await kv.list({ prefix, cursor, limit: 1000 });
+    if (res && Array.isArray(res.keys)) {
+      for (const k of res.keys) {
+        if (k && k.metadata) items.push({ key: k.name, ...k.metadata });
+      }
+    }
+    if (!res || res.list_complete || !res.cursor) break;
+    cursor = res.cursor;
+  }
+  return items;
+}
+
+async function handleVipSync(request, env) {
+  const kv = getVipKv(env);
+  if (!kv) {
+    return json({ ok: false, skipped: true, code: "KV_NOT_BOUND", serverNow: Date.now() });
+  }
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, "INVALID_JSON", "Invalid JSON body");
+  }
+
+  const now = Date.now();
+  const deviceId = String(body?.deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+  const device = String(body?.device || "Unknown").slice(0, 80);
+  const sub = body?.sub && typeof body.sub === "object" ? body.sub : null;
+
+  let responsePayload = { ok: true, serverNow: now };
+  let isVipActive = false;
+  let vipId = "";
+  let plan = "";
+  let expiresAt = 0;
+
+  if (sub && sub.tran_id && Number(sub.expires_at) > 0) {
+    const cleanId = String(sub.tran_id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+    if (cleanId) {
+      vipId = cleanId;
+      const vipKey = "vip:" + cleanId;
+      const existing = await kv.get(vipKey, "json").catch(() => null);
+
+      if (existing && existing.revoked) {
+        responsePayload = { ok: true, revoked: true, serverNow: now };
+      } else if (existing && existing.adminUpdatedAt) {
+        // Admin adjusted this member's expiration/plan on server — sync it back to client
+        isVipActive = Number(existing.expiresAt) > now;
+        plan = existing.plan || "";
+        expiresAt = Number(existing.expiresAt) || 0;
+        responsePayload = { ok: true, overrideSub: existing, serverNow: now };
+      } else {
+        const incExp = Number(sub.expires_at);
+        const incCreated = Number(sub.created_at) || now;
+        isVipActive = incExp > now;
+        plan = String(sub.plan || "").slice(0, 40);
+        expiresAt = incExp;
+
+        const shouldWrite = !existing
+          || Number(existing.expiresAt) !== incExp
+          || existing.plan !== plan
+          || (now - Number(existing.lastSeen || 0)) >= 3 * 3600 * 1000;
+
+        if (shouldWrite) {
+          const record = {
+            id: cleanId,
+            deviceId: deviceId || existing?.deviceId || "",
+            plan,
+            planTitle: String(sub.plan_title || plan || "VIP").slice(0, 80),
+            amount: String(sub.amount || "0.00").slice(0, 16),
+            method: String(sub.method || "ABA_PAYWAY_KHQR").slice(0, 40),
+            createdAt: existing?.createdAt || incCreated,
+            expiresAt: incExp,
+            lastSeen: now,
+            device,
+            revoked: false
+          };
+          await kv.put(vipKey, JSON.stringify(record), { metadata: record });
+        }
+      }
+    }
+  }
+
+  if (deviceId) {
+    const seenMeta = {
+      deviceId,
+      isVip: isVipActive,
+      vipId,
+      plan,
+      expiresAt,
+      lastSeen: now,
+      device
+    };
+    await kv.put("seen:" + deviceId, "1", {
+      metadata: seenMeta,
+      expirationTtl: 86400
+    });
+  }
+
+  return json(responsePayload);
+}
+
+async function handleAdminMembers(request, env) {
+  const authErr = requireAdminAuth(request, env);
+  if (authErr) return authErr;
+
+  const kv = getVipKv(env);
+  if (!kv) {
+    return errorResponse(503, "KV_NOT_BOUND", "Please bind a Cloudflare KV namespace named VIP_KV in Worker Settings -> Bindings.");
+  }
+
+  const now = Date.now();
+  const [vipRaw, seenRaw] = await Promise.all([
+    listAllKvMetadata(kv, "vip:"),
+    listAllKvMetadata(kv, "seen:")
+  ]);
+
+  const seenByVipId = new Map();
+  const recentDevices = [];
+  let onlineNow = 0;
+
+  for (const s of seenRaw) {
+    const lastSeen = Number(s.lastSeen || 0);
+    const isOnline = (now - lastSeen) <= 15 * 60 * 1000;
+    if (isOnline) onlineNow++;
+    if (s.vipId) {
+      const prev = seenByVipId.get(s.vipId) || 0;
+      if (lastSeen > prev) seenByVipId.set(s.vipId, lastSeen);
+    }
+    recentDevices.push({
+      deviceId: s.deviceId || "",
+      isVip: !!s.isVip,
+      vipId: s.vipId || "",
+      plan: s.plan || "",
+      expiresAt: Number(s.expiresAt || 0),
+      lastSeen,
+      isOnline,
+      device: s.device || "Unknown"
+    });
+  }
+
+  let activeVipCount = 0;
+  let expiringSoonCount = 0;
+  let expiredVipCount = 0;
+  let revokedCount = 0;
+  const members = [];
+
+  for (const m of vipRaw) {
+    const exp = Number(m.expiresAt || 0);
+    const seen = Math.max(Number(m.lastSeen || 0), seenByVipId.get(m.id) || 0);
+    const isOnline = (now - seen) <= 15 * 60 * 1000;
+    const msLeft = exp - now;
+    const daysLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 86400000)) : 0;
+    const hoursLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 3600000)) : 0;
+
+    let status = "active";
+    if (m.revoked) {
+      status = "revoked";
+      revokedCount++;
+    } else if (msLeft <= 0) {
+      status = "expired";
+      expiredVipCount++;
+    } else {
+      activeVipCount++;
+      if (daysLeft <= 5) expiringSoonCount++;
+    }
+
+    members.push({
+      id: m.id,
+      deviceId: m.deviceId || "",
+      plan: m.plan || "",
+      planTitle: m.planTitle || m.plan || "VIP",
+      amount: m.amount || "0.00",
+      method: m.method || "",
+      createdAt: Number(m.createdAt || 0),
+      expiresAt: exp,
+      lastSeen: seen,
+      isOnline,
+      daysLeft,
+      hoursLeft,
+      status,
+      revoked: !!m.revoked,
+      device: m.device || "Unknown"
+    });
+  }
+
+  members.sort((a, b) => {
+    const order = { active: 0, expired: 1, revoked: 2 };
+    if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status];
+    if (a.status === "active") return a.expiresAt - b.expiresAt;
+    return b.lastSeen - a.lastSeen;
+  });
+
+  recentDevices.sort((a, b) => b.lastSeen - a.lastSeen);
+
+  return json({
+    ok: true,
+    serverNow: now,
+    stats: {
+      onlineNow,
+      visitors24h: seenRaw.length,
+      activeVipCount,
+      expiringSoonCount,
+      expiredVipCount,
+      revokedCount,
+      totalVipRecords: members.length
+    },
+    members,
+    recentDevices: recentDevices.slice(0, 100)
+  });
+}
+
+async function handleAdminMemberAction(request, env) {
+  const authErr = requireAdminAuth(request, env);
+  if (authErr) return authErr;
+
+  const kv = getVipKv(env);
+  if (!kv) {
+    return errorResponse(503, "KV_NOT_BOUND", "Please bind a Cloudflare KV namespace named VIP_KV in Worker Settings -> Bindings.");
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, "INVALID_JSON", "Invalid JSON body");
+  }
+
+  const now = Date.now();
+  const action = String(body?.action || "");
+  const cleanId = String(body?.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+
+  if (action === "create") {
+    const days = Math.max(1, Math.min(3650, Number(body?.days) || 30));
+    const genId = cleanId || ("ADMIN_" + now);
+    const planTitle = String(body?.planTitle || `VIP (${days} ថ្ងៃ)`).slice(0, 80);
+    const amount = String(body?.amount || "0.00").slice(0, 16);
+    const record = {
+      id: genId,
+      deviceId: "",
+      plan: "admin_grant",
+      planTitle,
+      amount,
+      method: "ADMIN_GRANT",
+      createdAt: now,
+      expiresAt: now + days * 86400000,
+      lastSeen: 0,
+      device: String(body?.note || "Created by Admin").slice(0, 80),
+      revoked: false,
+      adminUpdatedAt: now
+    };
+    await kv.put("vip:" + genId, JSON.stringify(record), { metadata: record });
+    return json({ ok: true, member: record });
+  }
+
+  if (!cleanId) return errorResponse(400, "MISSING_ID", "Member ID is required");
+  const vipKey = "vip:" + cleanId;
+
+  if (action === "delete") {
+    await kv.delete(vipKey);
+    return json({ ok: true, deleted: cleanId });
+  }
+
+  const cur = await kv.get(vipKey, "json").catch(() => null);
+  if (!cur) return errorResponse(404, "NOT_FOUND", "Member record not found");
+
+  if (action === "revoke") {
+    cur.revoked = true;
+    cur.adminUpdatedAt = now;
+  } else if (action === "restore") {
+    cur.revoked = false;
+    cur.adminUpdatedAt = now;
+  } else if (action === "extend") {
+    const days = Number(body?.days || 0);
+    if (!Number.isFinite(days) || days === 0) {
+      return errorResponse(400, "INVALID_DAYS", "Valid non-zero days required");
+    }
+    const base = days > 0 ? Math.max(now, Number(cur.expiresAt || now)) : Number(cur.expiresAt || now);
+    cur.expiresAt = Math.max(0, base + days * 86400000);
+    cur.revoked = false;
+    cur.adminUpdatedAt = now;
+  } else {
+    return errorResponse(400, "INVALID_ACTION", "Unsupported action: " + action);
+  }
+
+  await kv.put(vipKey, JSON.stringify(cur), { metadata: cur });
+  return json({ ok: true, member: cur });
+}
+
 // ../../../.gemini/antigravity/brain/cf2d3203-3520-4742-b236-845637dba62c/scratch/cf-edge-tts/src/index.ts
-async function routeRequest(request) {
+async function routeRequest(request, env) {
   const url = new URL(request.url);
   const { pathname } = url;
   if (request.method === "OPTIONS") {
     return noContent();
+  }
+
+  // Member Sync & Admin Dashboard Endpoints (Cloudflare KV)
+  if (pathname === "/api/vip/sync") {
+    if (request.method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    return await handleVipSync(request, env);
+  }
+  if (pathname === "/api/admin/members") {
+    if (request.method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    return await handleAdminMembers(request, env);
+  }
+  if (pathname === "/api/admin/member-action") {
+    if (request.method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    return await handleAdminMemberAction(request, env);
   }
 
   // PayWay Proxy for ABA Payment
@@ -954,9 +1285,9 @@ async function routeRequest(request) {
   return errorResponse(404, "NOT_FOUND", "route not found");
 }
 var index_default = {
-  async fetch(request, _env, _ctx) {
+  async fetch(request, env, _ctx) {
     try {
-      const response = await routeRequest(request);
+      const response = await routeRequest(request, env);
       return withCors(response);
     } catch {
       return errorResponse(500, "INTERNAL_ERROR", "unexpected internal error");

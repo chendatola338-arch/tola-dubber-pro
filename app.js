@@ -3669,6 +3669,107 @@ function hasActiveSubscription() {
   return getSubscription() !== null;
 }
 
+function getOrCreateDeviceId() {
+  const key = 'tola_device_id';
+  try {
+    let id = localStorage.getItem(key);
+    if (id && /^dev_[a-zA-Z0-9_-]{6,}$/.test(id)) return id;
+    id = 'dev_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+    localStorage.setItem(key, id);
+    return id;
+  } catch (_) {
+    return 'dev_anon_' + Date.now().toString(36);
+  }
+}
+
+function getDeviceLabel() {
+  try {
+    const ua = navigator.userAgent || '';
+    const os = /iPhone|iPad|iPod/i.test(ua) ? 'iPhone/iPad'
+      : /Android/i.test(ua) ? 'Android'
+      : /Windows/i.test(ua) ? 'Windows'
+      : /Mac OS X/i.test(ua) ? 'Mac' : 'Other';
+    const br = /Telegram|FBAN|FBAV|Line/i.test(ua) ? 'In-App'
+      : /CriOS|Chrome/i.test(ua) && !/Edg/i.test(ua) ? 'Chrome'
+      : /Safari/i.test(ua) && !/Chrome|CriOS/i.test(ua) ? 'Safari'
+      : /Edg/i.test(ua) ? 'Edge'
+      : /Firefox|FxiOS/i.test(ua) ? 'Firefox' : 'Browser';
+    return os + ' / ' + br;
+  } catch (_) {
+    return 'Browser';
+  }
+}
+
+let _vipSyncInFlight = false;
+function syncVipMemberState(force = false) {
+  if (_vipSyncInFlight) return;
+  const sub = getSubscription();
+  const sig = sub ? (sub.tran_id + '|' + sub.expires_at) : 'free';
+  const now = Date.now();
+  try {
+    const lastTs = Number(localStorage.getItem('tola_vip_last_hb') || 0);
+    const lastSig = localStorage.getItem('tola_vip_last_sig') || '';
+    if (!force && lastSig === sig && (now - lastTs) < 600000) return;
+  } catch (_) {}
+
+  _vipSyncInFlight = true;
+  const apiBase = getPaywayApiBase();
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 5000);
+
+  fetch(apiBase + '/api/vip/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceId: getOrCreateDeviceId(),
+      device: getDeviceLabel(),
+      sub: sub || null
+    }),
+    signal: ctrl.signal
+  })
+    .then(r => (r.ok ? r.json() : null))
+    .then(data => {
+      if (!data || !data.ok) return;
+      try {
+        localStorage.setItem('tola_vip_last_hb', String(Date.now()));
+        localStorage.setItem('tola_vip_last_sig', sig);
+      } catch (_) {}
+
+      if (data.revoked && sub) {
+        localStorage.removeItem(VIP_STORAGE_KEY);
+        updateVipBadgeUI();
+        toast('⚠ សមាជិកភាព VIP ត្រូវបានបិទដោយ Admin');
+      } else if (data.overrideSub && data.overrideSub.id) {
+        const srv = data.overrideSub;
+        const curRaw = localStorage.getItem(VIP_STORAGE_KEY);
+        const cur = curRaw ? JSON.parse(curRaw) : {};
+        if (Number(srv.expiresAt) > Date.now()) {
+          const updated = Object.assign({}, cur, {
+            active: true,
+            plan: srv.plan || cur.plan || 'vip',
+            plan_title: srv.planTitle || cur.plan_title || 'VIP',
+            amount: srv.amount || cur.amount || '0.00',
+            tran_id: srv.id,
+            created_at: Number(srv.createdAt) || cur.created_at || Date.now(),
+            expires_at: Number(srv.expiresAt),
+            method: srv.method || cur.method || 'ADMIN_GRANT'
+          });
+          localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(updated));
+          try { localStorage.setItem('tola_vip_last_sig', updated.tran_id + '|' + updated.expires_at); } catch (_) {}
+          updateVipBadgeUI();
+        } else if (sub) {
+          localStorage.removeItem(VIP_STORAGE_KEY);
+          updateVipBadgeUI();
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      clearTimeout(to);
+      _vipSyncInFlight = false;
+    });
+}
+
 function saveSubscription(planId, title, amount, months, tranId, method) {
   const expiresAt = Date.now() + (months * 30 * 24 * 60 * 60 * 1000);
   const sub = {
@@ -3683,6 +3784,7 @@ function saveSubscription(planId, title, amount, months, tranId, method) {
   };
   localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(sub));
   updateVipBadgeUI();
+  syncVipMemberState(true);
   return sub;
 }
 
@@ -4341,9 +4443,13 @@ function isAdminMode() {
 function updateAdminUI() {
   const isAdmin = isAdminMode();
   const headerBtn = $('adminResetVipBtn');
+  const dashBtn = $('adminDashBtn');
   const modalBar = $('adminModalResetBar');
   if (headerBtn) {
     headerBtn.style.display = isAdmin ? 'inline-flex' : 'none';
+  }
+  if (dashBtn) {
+    dashBtn.style.display = isAdmin ? 'inline-flex' : 'none';
   }
   if (modalBar) {
     modalBar.style.display = isAdmin ? 'flex' : 'none';
@@ -4413,6 +4519,10 @@ window.addEventListener('keydown', e => {
 updateVipBadgeUI();
 updateAdminUI();
 checkUrlPaymentCallback();
+setTimeout(() => syncVipMemberState(false), 1200);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') syncVipMemberState(false);
+});
 
 // If not VIP and has pending payment, auto-resume background polling loop immediately
 if (!hasActiveSubscription() && localStorage.getItem(PENDING_PAYMENT_KEY)) {

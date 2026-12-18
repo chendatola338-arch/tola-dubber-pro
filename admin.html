@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#050817" />
+  <title>TOLA Dubber PRO – Admin Member Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@600;700&amp;family=Noto+Sans+Khmer:wght@400;600;700&amp;display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #050817;
+      --card: rgba(13, 19, 43, 0.78);
+      --card-solid: #0b1128;
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #ffffff;
+      --dim: #aab3d0;
+      --purple: #8b2bff;
+      --blue: #00cfff;
+      --cyan: #00e5ff;
+      --green: #00d69a;
+      --amber: #f59e0b;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', 'Noto Sans Khmer', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 12% 10%, rgba(139, 43, 255, 0.2), transparent 42%),
+        radial-gradient(circle at 88% 15%, rgba(0, 207, 255, 0.16), transparent 40%),
+        radial-gradient(circle at 50% 90%, rgba(0, 214, 154, 0.08), transparent 45%);
+      z-index: 0;
+    }
+    .wrap {
+      position: relative;
+      z-index: 1;
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 18px 16px 48px;
+    }
+    .glass {
+      background: var(--card);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.38);
+    }
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--purple), var(--blue));
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 18px;
+      box-shadow: 0 6px 20px rgba(139, 43, 255, 0.38);
+      flex-shrink: 0;
+    }
+    .brand h1 {
+      margin: 0;
+      font-family: 'Space Grotesk', 'Noto Sans Khmer', sans-serif;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--dim);
+    }
+    .top-acts {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 11px;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      transition: transform 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+    }
+    .btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      border-color: rgba(0, 229, 255, 0.45);
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      border: none;
+      background: linear-gradient(135deg, var(--purple), var(--blue));
+      box-shadow: 0 8px 24px rgba(0, 207, 255, 0.25);
+    }
+    .btn-green {
+      border-color: rgba(0, 214, 154, 0.4);
+      background: rgba(0, 214, 154, 0.14);
+      color: #6ee7b7;
+    }
+    .btn-red {
+      border-color: rgba(248, 113, 113, 0.35);
+      background: rgba(248, 113, 113, 0.12);
+      color: #fca5a5;
+    }
+    .btn-sm {
+      padding: 6px 10px;
+      font-size: 12px;
+      border-radius: 9px;
+    }
+    .login-wrap {
+      max-width: 430px;
+      margin: 48px auto 0;
+      padding: 26px 22px;
+    }
+    .login-wrap h2 {
+      margin: 0 0 6px;
+      font-size: 20px;
+    }
+    .login-wrap p {
+      margin: 0 0 18px;
+      color: var(--dim);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .field {
+      margin-bottom: 14px;
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: var(--dim);
+      margin-bottom: 6px;
+      font-weight: 600;
+    }
+    .input, .select {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(5, 8, 23, 0.72);
+      color: var(--text);
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+    }
+    .input:focus, .select:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.15);
+    }
+    .notice {
+      padding: 13px 15px;
+      border-radius: 14px;
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      background: rgba(245, 158, 11, 0.1);
+      color: #fde68a;
+      font-size: 13px;
+      line-height: 1.6;
+      margin-bottom: 16px;
+    }
+    .notice.err {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.12);
+      color: #fecaca;
+    }
+    .notice code {
+      background: rgba(0, 0, 0, 0.35);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #7dd3fc;
+      font-size: 12px;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .stat {
+      padding: 16px;
+      position: relative;
+      overflow: hidden;
+    }
+    .stat .lbl {
+      font-size: 12px;
+      color: var(--dim);
+      margin-bottom: 6px;
+    }
+    .stat .val {
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 28px;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+    .stat .sub {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .val.cyan { color: var(--cyan); }
+    .val.green { color: var(--green); }
+    .val.amber { color: var(--amber); }
+    .val.red { color: var(--red); }
+    .toolbar {
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tab {
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--dim);
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .tab.on {
+      color: #fff;
+      border-color: rgba(0, 229, 255, 0.55);
+      background: linear-gradient(135deg, rgba(139, 43, 255, 0.35), rgba(0, 207, 255, 0.25));
+    }
+    .search-box {
+      min-width: 220px;
+      flex: 1;
+      max-width: 320px;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      padding: 4px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 760px;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 12px 12px;
+      text-align: left;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      vertical-align: middle;
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--dim);
+      font-weight: 700;
+    }
+    tr:last-child td { border-bottom: none; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .pill.active { background: rgba(0, 214, 154, 0.16); color: #6ee7b7; border: 1px solid rgba(0, 214, 154, 0.35); }
+    .pill.soon { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.38); }
+    .pill.expired { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); }
+    .pill.revoked { background: rgba(248, 113, 113, 0.15); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      background: #64748b;
+    }
+    .dot.on {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .acts-cell {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      word-break: break-all;
+    }
+    .empty {
+      text-align: center;
+      padding: 34px 16px;
+      color: var(--dim);
+      font-size: 14px;
+    }
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(3, 6, 18, 0.78);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-bg.show { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 440px;
+      padding: 22px;
+    }
+    .modal h3 { margin: 0 0 12px; font-size: 17px; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: rgba(15, 23, 52, 0.96);
+      border: 1px solid rgba(0, 229, 255, 0.45);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.2s ease;
+      z-index: 60;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    @media (max-width: 640px) {
+      .wrap { padding: 12px 10px 36px; }
+      .stat .val { font-size: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="glass top">
+      <div class="brand">
+        <div class="logo">T</div>
+        <div>
+          <h1>TOLA Dubber PRO · Admin Dashboard</h1>
+          <p id="syncStatusTxt">គ្រប់គ្រងសមាជិក VIP និងអ្នកប្រើប្រាស់វេបសាយ</p>
+        </div>
+      </div>
+      <div class="top-acts">
+        <a class="btn" href="/">← ត្រឡប់ទៅវេបសាយ</a>
+        <button id="refreshBtn" class="btn" type="button" style="display:none;">🔄 Refresh</button>
+        <button id="addMemberBtn" class="btn btn-primary" type="button" style="display:none;">＋ បង្កើត VIP</button>
+        <button id="logoutBtn" class="btn btn-red" type="button" style="display:none;">ចាកចេញ</button>
+      </div>
+    </header>
+
+    <div id="setupBanner" class="notice" style="display:none;"></div>
+
+    <!-- Login View -->
+    <section id="loginCard" class="glass login-wrap">
+      <h2>🔐 ចូលគណនី Admin</h2>
+      <p>បញ្ចូលពាក្យសម្ងាត់ Admin ដើម្បីមើលចំនួនអ្នកកំពុងប្រើប្រាស់វេបសាយ និងថ្ងៃផុតកំណត់របស់សមាជិក VIP។</p>
+      <div id="loginErr" class="notice err" style="display:none;"></div>
+      <div class="field">
+        <label for="adminPassInput">Admin Password</label>
+        <input id="adminPassInput" class="input" type="password" placeholder="បញ្ចូល Admin Password..." autocomplete="current-password" />
+      </div>
+      <div class="field">
+        <label for="workerBaseInput">Cloudflare Worker API URL</label>
+        <input id="workerBaseInput" class="input" type="url" value="https://autumn-smoke-5a70.chendatola338.workers.dev" />
+      </div>
+      <button id="loginBtn" class="btn btn-primary" type="button" style="width:100%;justify-content:center;padding:12px;">
+        ចូលមើលទិន្នន័យសមាជិក
+      </button>
+    </section>
+
+    <!-- Dashboard View -->
+    <main id="dashView" style="display:none;">
+      <section class="stats">
+        <div class="glass stat">
+          <div class="lbl">🟢 កំពុង Online (១៥ នាទី)</div>
+          <div id="stOnline" class="val green">0</div>
+          <div class="sub">អ្នកកំពុងបើកវេបសាយឥឡូវ</div>
+        </div>
+        <div class="glass stat">
+          <div class="lbl">👥 អ្នកប្រើ ២៤ ម៉ោងចុងក្រោយ</div>
+          <div id="stVisitors" class="val cyan">0</div>
+          <div class="sub">ឧបករណ៍សរុប (VIP + Free)</div>
+        </div>
+        <div class="glass stat">
+          <div class="lbl">👑 សមាជិក VIP សកម្ម</div>
+          <div id="stActive" class="val">0</div>
+          <div class="sub">មិនទាន់ផុតកំណត់</div>
+        </div>
+        <div class="glass stat">
+          <div class="lbl">⏳ ជិតផុតកំណត់ (≤ ៥ ថ្ងៃ)</div>
+          <div id="stSoon" class="val amber">0</div>
+          <div class="sub">គួរត្រៀមបន្តកញ្ចប់</div>
+        </div>
+        <div class="glass stat">
+          <div class="lbl">⛔ ផុតកំណត់ / បានបិទ</div>
+          <div id="stExpired" class="val red">0</div>
+          <div class="sub">VIP អស់សុពលភាព</div>
+        </div>
+      </section>
+
+      <section class="glass toolbar">
+        <div class="tabs" id="filterTabs">
+          <button class="tab on" data-filter="all" type="button">VIP ទាំងអស់</button>
+          <button class="tab" data-filter="active" type="button">កំពុងសកម្ម</button>
+          <button class="tab" data-filter="soon" type="button">ជិតផុត (≤5ថ្ងៃ)</button>
+          <button class="tab" data-filter="expired" type="button">ផុតកំណត់</button>
+          <button class="tab" data-filter="revoked" type="button">បានបិទ</button>
+          <button class="tab" data-filter="visitors" type="button">ឧបករណ៍ ២៤ម៉ោង</button>
+        </div>
+        <div class="search-box">
+          <input id="searchInput" class="input" type="search" placeholder="ស្វែងរក Tran ID, Plan, iPhone/Android..." style="padding:8px 12px;font-size:13px;" />
+        </div>
+      </section>
+
+      <section class="glass table-wrap">
+        <div id="tableContainer"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Create VIP Modal -->
+  <div id="createModal" class="modal-bg">
+    <div class="glass modal">
+      <h3>➕ បង្កើតសមាជិក VIP ថ្មី</h3>
+      <div class="field">
+        <label for="newMemberDays">ចំនួនថ្ងៃ (Days)</label>
+        <select id="newMemberDays" class="select">
+          <option value="30">១ ខែ (30 ថ្ងៃ)</option>
+          <option value="60">២ ខែ (60 ថ្ងៃ)</option>
+          <option value="90">៣ ខែ (90 ថ្ងៃ)</option>
+          <option value="365">១ ឆ្នាំ (365 ថ្ងៃ)</option>
+          <option value="7">សាកល្បង (7 ថ្ងៃ)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="newMemberNote">ឈ្មោះ / ចំណាំ (ឧ. Telegram / លេខទូរសព្ទ)</label>
+        <input id="newMemberNote" class="input" type="text" placeholder="ឧ. សុខា (012xxx)" />
+      </div>
+      <div class="field">
+        <label for="newMemberAmount">តម្លៃ ($)</label>
+        <input id="newMemberAmount" class="input" type="text" value="6.00" />
+      </div>
+      <div id="createdSyncBox" class="notice" style="display:none;word-break:break-all;"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
+        <button id="closeCreateBtn" class="btn" type="button">បិទ</button>
+        <button id="submitCreateBtn" class="btn btn-primary" type="button">បង្កើត &amp; យក Link VIP</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      const $ = id => document.getElementById(id);
+      const PASS_KEY = 'tola_admin_pass_sess';
+      const WORKER_KEY = 'tola_payway_proxy_url';
+      const DEFAULT_WORKER = 'https://autumn-smoke-5a70.chendatola338.workers.dev';
+
+      let adminPass = '';
+      let workerBase = DEFAULT_WORKER;
+      let dashboardData = null;
+      let activeFilter = 'all';
+      let refreshTimer = null;
+
+      function escHtml(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function toast(msg) {
+        const el = $('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(el._t);
+        el._t = setTimeout(() => el.classList.remove('show'), 2600);
+      }
+
+      function fmtDate(ts) {
+        if (!ts) return '—';
+        try {
+          return new Date(ts).toLocaleString('km-KH', {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+          });
+        } catch (_) {
+          return new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
+        }
+      }
+
+      function fmtAgo(ts, now) {
+        if (!ts) return 'មិនទាន់មាន';
+        const diffSec = Math.max(0, Math.floor(((now || Date.now()) - ts) / 1000));
+        if (diffSec < 60) return diffSec + ' វិនាទីមុន';
+        if (diffSec < 3600) return Math.floor(diffSec / 60) + ' នាទីមុន';
+        if (diffSec < 86400) return Math.floor(diffSec / 3600) + ' ម៉ោងមុន';
+        return Math.floor(diffSec / 86400) + ' ថ្ងៃមុន';
+      }
+
+      function showSetupGuide(code, msg) {
+        const b = $('setupBanner');
+        b.style.display = 'block';
+        b.innerHTML =
+          '<b>⚠️ ត្រូវការភ្ជាប់ Cloudflare KV &amp; Admin Password ជាមុន៖</b><br>' +
+          '1. ចូល <b>Cloudflare Dashboard → Workers &amp; Pages → KV</b> → បង្កើត Namespace ឈ្មោះ <code>VIP_MEMBERS</code>។<br>' +
+          '2. ចូល Worker របស់បង → <b>Settings → Bindings → Add → KV Namespace</b> → Variable name: <code>VIP_KV</code>។<br>' +
+          '3. ចូល <b>Settings → Variables and Secrets → Add</b> → Type: <code>Secret</code>, Name: <code>ADMIN_PASSWORD</code>។<br>' +
+          '4. Copy កូដពីឯកសារ <code>cloudflare-worker.js</code> ដាក់ចូល Worker រួចចុច <b>Deploy</b>។<br>' +
+          '<small style="opacity:0.85;">Detail (' + escHtml(code) + '): ' + escHtml(msg) + '</small>';
+      }
+
+      async function apiCall(path, opts = {}) {
+        const headers = Object.assign({ 'x-admin-password': adminPass }, opts.headers || {});
+        if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+        const resp = await fetch(workerBase + path, Object.assign({}, opts, { headers }));
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const err = new Error(data?.error?.message || ('HTTP ' + resp.status));
+          err.code = data?.error?.code || ('HTTP_' + resp.status);
+          err.status = resp.status;
+          throw err;
+        }
+        return data;
+      }
+
+      async function loadMembers(silent = false) {
+        if (!adminPass) return;
+        const btn = $('refreshBtn');
+        if (btn && !silent) btn.disabled = true;
+        try {
+          const data = await apiCall('/api/admin/members', { method: 'GET' });
+          dashboardData = data;
+          $('setupBanner').style.display = 'none';
+          $('loginErr').style.display = 'none';
+          $('loginCard').style.display = 'none';
+          $('dashView').style.display = 'block';
+          $('refreshBtn').style.display = 'inline-flex';
+          $('addMemberBtn').style.display = 'inline-flex';
+          $('logoutBtn').style.display = 'inline-flex';
+
+          try {
+            sessionStorage.setItem(PASS_KEY, adminPass);
+            if (workerBase !== DEFAULT_WORKER) localStorage.setItem(WORKER_KEY, workerBase);
+          } catch (_) {}
+
+          renderStats(data.stats || {});
+          renderTable();
+          $('syncStatusTxt').textContent = 'ធ្វើបច្ចុប្បន្នភាពចុងក្រោយ៖ ' + fmtDate(data.serverNow || Date.now());
+        } catch (err) {
+          if (err.code === 'KV_NOT_BOUND' || err.code === 'ADMIN_PASSWORD_NOT_SET') {
+            showSetupGuide(err.code, err.message);
+          }
+          if ($('dashView').style.display === 'none') {
+            $('loginErr').textContent = err.status === 401
+              ? '❌ Admin Password មិនត្រឹមត្រូវទេ!'
+              : ('⚠ ' + err.message);
+            $('loginErr').style.display = 'block';
+          } else {
+            toast('⚠ ' + err.message);
+          }
+          if (err.status === 401) {
+            try { sessionStorage.removeItem(PASS_KEY); } catch (_) {}
+          }
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+
+      function renderStats(st) {
+        $('stOnline').textContent = String(st.onlineNow || 0);
+        $('stVisitors').textContent = String(st.visitors24h || 0);
+        $('stActive').textContent = String(st.activeVipCount || 0);
+        $('stSoon').textContent = String(st.expiringSoonCount || 0);
+        $('stExpired').textContent = String((st.expiredVipCount || 0) + (st.revokedCount || 0));
+      }
+
+      function renderTable() {
+        const container = $('tableContainer');
+        if (!dashboardData) {
+          container.innerHTML = '<div class="empty">កំពុងទាញទិន្នន័យ...</div>';
+          return;
+        }
+        const q = ($('searchInput').value || '').trim().toLowerCase();
+        const now = dashboardData.serverNow || Date.now();
+
+        if (activeFilter === 'visitors') {
+          const list = (dashboardData.recentDevices || []).filter(d => {
+            if (!q) return true;
+            return (d.deviceId + ' ' + d.device + ' ' + d.vipId + ' ' + d.plan).toLowerCase().includes(q);
+          });
+          if (!list.length) {
+            container.innerHTML = '<div class="empty">មិនទាន់មានទិន្នន័យឧបករណ៍ក្នុង ២៤ ម៉ោងចុងក្រោយទេ</div>';
+            return;
+          }
+          container.innerHTML =
+            '<table><thead><tr><th>ស្ថានភាព</th><th>ឧបករណ៍ / Device ID</th><th>ប្រភេទ User</th><th>សកម្មភាពចុងក្រោយ</th></tr></thead><tbody>' +
+            list.map(d => {
+              const badge = d.isVip
+                ? '<span class="pill active">👑 VIP (' + escHtml(d.plan || 'Active') + ')</span>'
+                : '<span class="pill expired">Free User</span>';
+              return '<tr>' +
+                '<td><span class="dot ' + (d.isOnline ? 'on' : '') + '"></span> ' + (d.isOnline ? 'Online' : 'Offline') + '</td>' +
+                '<td><b>' + escHtml(d.device) + '</b><div class="mono">' + escHtml(d.deviceId) + '</div></td>' +
+                '<td>' + badge + (d.vipId ? '<div class="mono">' + escHtml(d.vipId) + '</div>' : '') + '</td>' +
+                '<td>' + fmtAgo(d.lastSeen, now) + '<div style="font-size:11px;color:var(--dim);">' + fmtDate(d.lastSeen) + '</div></td>' +
+              '</tr>';
+            }).join('') +
+            '</tbody></table>';
+          return;
+        }
+
+        const members = (dashboardData.members || []).filter(m => {
+          if (activeFilter === 'active' && m.status !== 'active') return false;
+          if (activeFilter === 'soon' && !(m.status === 'active' && m.daysLeft <= 5)) return false;
+          if (activeFilter === 'expired' && m.status !== 'expired') return false;
+          if (activeFilter === 'revoked' && m.status !== 'revoked') return false;
+          if (q) {
+            const hay = (m.id + ' ' + m.planTitle + ' ' + m.plan + ' ' + m.device + ' ' + m.method).toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (!members.length) {
+          container.innerHTML = '<div class="empty">មិនមានសមាជិកត្រូវតាមលក្ខខណ្ឌនេះទេ</div>';
+          return;
+        }
+
+        container.innerHTML =
+          '<table><thead><tr><th>សមាជិក / Tran ID</th><th>កញ្ចប់ &amp; តម្លៃ</th><th>នៅសល់</th><th>ផុតកំណត់</th><th>ប្រើចុងក្រោយ</th><th>សកម្មភាព Admin</th></tr></thead><tbody>' +
+          members.map(m => {
+            let pill = '';
+            if (m.status === 'revoked') pill = '<span class="pill revoked">បានបិទសិទ្ធិ</span>';
+            else if (m.status === 'expired') pill = '<span class="pill expired">ផុតកំណត់</span>';
+            else if (m.daysLeft <= 5) pill = '<span class="pill soon">សល់ ' + m.daysLeft + ' ថ្ងៃ (' + m.hoursLeft + 'h)</span>';
+            else pill = '<span class="pill active">សល់ ' + m.daysLeft + ' ថ្ងៃ</span>';
+
+            const toggleBtn = m.revoked
+              ? '<button class="btn btn-sm btn-green" data-act="restore" data-id="' + escHtml(m.id) + '" type="button">បើកវិញ</button>'
+              : '<button class="btn btn-sm btn-red" data-act="revoke" data-id="' + escHtml(m.id) + '" type="button">បិទ VIP</button>';
+
+            return '<tr>' +
+              '<td><div style="display:flex;align-items:center;gap:6px;"><span class="dot ' + (m.isOnline ? 'on' : '') + '"></span><b>' + escHtml(m.device || 'User') + '</b></div><div class="mono">' + escHtml(m.id) + '</div></td>' +
+              '<td><b>' + escHtml(m.planTitle) + '</b><div style="font-size:11px;color:var(--dim);">$' + escHtml(m.amount) + ' · ' + escHtml(m.method) + '</div></td>' +
+              '<td>' + pill + '</td>' +
+              '<td>' + fmtDate(m.expiresAt) + '<div style="font-size:11px;color:var(--dim);">ចាប់ផ្តើម៖ ' + fmtDate(m.createdAt) + '</div></td>' +
+              '<td>' + (m.isOnline ? '<b style="color:var(--green);">Online</b> · ' : '') + fmtAgo(m.lastSeen, now) + '</td>' +
+              '<td><div class="acts-cell">' +
+                '<button class="btn btn-sm" data-act="extend" data-days="7" data-id="' + escHtml(m.id) + '" type="button">+7d</button>' +
+                '<button class="btn btn-sm" data-act="extend" data-days="30" data-id="' + escHtml(m.id) + '" type="button">+30d</button>' +
+                toggleBtn +
+                '<button class="btn btn-sm btn-red" data-act="delete" data-id="' + escHtml(m.id) + '" type="button">លុប</button>' +
+              '</div></td>' +
+            '</tr>';
+          }).join('') +
+          '</tbody></table>';
+      }
+
+      async function doMemberAction(act, id, days) {
+        if (act === 'delete' && !confirm('តើបងពិតជាចង់លុបទិន្នន័យសមាជិក ' + id + ' ចេញពី Database មែនទេ?')) return;
+        try {
+          await apiCall('/api/admin/member-action', {
+            method: 'POST',
+            body: JSON.stringify({ action: act, id, days })
+          });
+          toast('✓ បានធ្វើបច្ចុប្បន្នភាព ' + id);
+          await loadMembers(true);
+        } catch (err) {
+          toast('⚠ ' + err.message);
+        }
+      }
+
+      $('tableContainer').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        doMemberAction(btn.dataset.act, btn.dataset.id, Number(btn.dataset.days || 0));
+      });
+
+      $('filterTabs').addEventListener('click', (e) => {
+        const tab = e.target.closest('.tab[data-filter]');
+        if (!tab) return;
+        activeFilter = tab.dataset.filter;
+        $('filterTabs').querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t === tab));
+        renderTable();
+      });
+
+      $('searchInput').addEventListener('input', renderTable);
+      $('refreshBtn').addEventListener('click', () => loadMembers(false));
+
+      $('loginBtn').addEventListener('click', () => {
+        adminPass = ($('adminPassInput').value || '').trim();
+        workerBase = ($('workerBaseInput').value || DEFAULT_WORKER).trim().replace(/\/$/, '');
+        if (!adminPass) {
+          $('loginErr').textContent = 'សូមបញ្ចូល Admin Password ជាមុន';
+          $('loginErr').style.display = 'block';
+          return;
+        }
+        loadMembers(false);
+      });
+
+      $('adminPassInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') $('loginBtn').click();
+      });
+
+      $('logoutBtn').addEventListener('click', () => {
+        adminPass = '';
+        dashboardData = null;
+        clearInterval(refreshTimer);
+        try { sessionStorage.removeItem(PASS_KEY); } catch (_) {}
+        $('dashView').style.display = 'none';
+        $('refreshBtn').style.display = 'none';
+        $('addMemberBtn').style.display = 'none';
+        $('logoutBtn').style.display = 'none';
+        $('loginCard').style.display = 'block';
+        $('adminPassInput').value = '';
+      });
+
+      $('addMemberBtn').addEventListener('click', () => {
+        $('createdSyncBox').style.display = 'none';
+        $('createModal').classList.add('show');
+      });
+      $('closeCreateBtn').addEventListener('click', () => $('createModal').classList.remove('show'));
+
+      $('submitCreateBtn').addEventListener('click', async () => {
+        const days = Number($('newMemberDays').value) || 30;
+        const note = ($('newMemberNote').value || '').trim() || ('VIP ' + days + ' ថ្ងៃ');
+        const amount = ($('newMemberAmount').value || '0.00').trim();
+        const planTitle = 'VIP ' + days + ' ថ្ងៃ';
+        try {
+          const res = await apiCall('/api/admin/member-action', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'create', days, note, amount, planTitle })
+          });
+          const m = res.member;
+          const subObj = {
+            active: true,
+            plan: m.plan,
+            plan_title: m.planTitle,
+            amount: m.amount,
+            tran_id: m.id,
+            created_at: m.createdAt,
+            expires_at: m.expiresAt,
+            method: m.method
+          };
+          const token = btoa(unescape(encodeURIComponent(JSON.stringify(subObj))));
+          const origin = window.location.origin.startsWith('http') ? window.location.origin : 'https://tola-dubber-pro.vercel.app';
+          const link = origin + '/?vip_sync=' + encodeURIComponent(token);
+          const box = $('createdSyncBox');
+          box.style.display = 'block';
+          box.innerHTML = '<b>✓ បានបង្កើត VIP!</b> ផ្ញើ Link ខាងក្រោមឱ្យអតិថិជនចុចបើក៖<br><code>' + escHtml(link) + '</code>';
+          if (navigator.clipboard) navigator.clipboard.writeText(link).catch(() => {});
+          toast('✓ បានបង្កើត VIP និងចម្លង Link រួចរាល់!');
+          await loadMembers(true);
+        } catch (err) {
+          toast('⚠ ' + err.message);
+        }
+      });
+
+      // Auto-restore session login if present in sessionStorage
+      try {
+        const savedWorker = localStorage.getItem(WORKER_KEY);
+        if (savedWorker && savedWorker.startsWith('http')) {
+          workerBase = savedWorker.replace(/\/$/, '');
+          $('workerBaseInput').value = workerBase;
+        }
+        const savedPass = sessionStorage.getItem(PASS_KEY);
+        if (savedPass) {
+          adminPass = savedPass;
+          loadMembers(true);
+        }
+      } catch (_) {}
+
+      refreshTimer = setInterval(() => {
+        if (adminPass && $('dashView').style.display === 'block') loadMembers(true);
+      }, 30000);
+    })();
+  </script>
+</body>
+</html>
