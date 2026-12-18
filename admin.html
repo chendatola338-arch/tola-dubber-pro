@@ -435,9 +435,9 @@
           <div class="sub">អ្នកកំពុងបើកវេបសាយឥឡូវ</div>
         </div>
         <div class="glass stat">
-          <div class="lbl">🌐 អ្នកប្រើសរុបទាំងអស់</div>
+          <div class="lbl">🌐 អ្នកប្រើសរុប (មិនផុតកំណត់)</div>
           <div id="stAllTime" class="val cyan">0</div>
-          <div class="sub">សរុបគ្រប់ពេល (VIP + Free)</div>
+          <div id="stAllTimeSub" class="sub">VIP សកម្ម + Free (ដកអ្នកផុតកំណត់)</div>
         </div>
         <div class="glass stat">
           <div class="lbl">👥 អ្នកប្រើ ២៤ ម៉ោងចុងក្រោយ</div>
@@ -658,14 +658,23 @@
         const paywayRevenue = paywayList.reduce((acc, m) => acc + (Number(m.amount) || 0), 0) || Number(st.paidRevenue || 0);
         const otherCount = Math.max(0, list.length - paywayCount);
 
+        const expiredOrRevoked = (st.expiredVipCount || 0) + (st.revokedCount || 0);
+        const fallbackActiveTotal = Math.max(0, (st.allTimeUsers != null ? st.allTimeUsers : Math.max(st.visitors24h || 0, list.length)) - expiredOrRevoked);
+        const activeTotal = st.activeTotalUsers != null ? st.activeTotalUsers : fallbackActiveTotal;
+
         $('stOnline').textContent = String(st.onlineNow || 0);
-        $('stAllTime').textContent = String(st.allTimeUsers != null ? st.allTimeUsers : Math.max(st.visitors24h || 0, list.length));
+        $('stAllTime').textContent = String(activeTotal);
+        if ($('stAllTimeSub')) {
+          $('stAllTimeSub').textContent = expiredOrRevoked > 0
+            ? ('VIP សកម្ម + Free (បានដកអ្នកផុតកំណត់ ' + expiredOrRevoked + ')')
+            : 'VIP សកម្ម + Free (ដកអ្នកផុតកំណត់)';
+        }
         $('stVisitors').textContent = String(st.visitors24h || 0);
         $('stPaid').textContent = String(paywayCount);
         $('stPaidSub').textContent = 'ចំណូល $' + paywayRevenue.toFixed(2) + (otherCount ? (' · កូដ/ផ្សេងៗ ' + otherCount) : '');
         $('stActive').textContent = String(st.activeVipCount || 0);
         $('stSoon').textContent = String(st.expiringSoonCount || 0);
-        $('stExpired').textContent = String((st.expiredVipCount || 0) + (st.revokedCount || 0));
+        $('stExpired').textContent = String(expiredOrRevoked);
       }
 
       function renderTable() {

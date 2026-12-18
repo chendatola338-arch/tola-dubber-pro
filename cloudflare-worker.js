@@ -1011,15 +1011,39 @@ async function handleAdminMembers(request, env) {
 
   const seenByVipId = new Map();
   const allTimeDevices = new Set();
+  const activeVipDeviceIds = new Set();
+  const expiredOnlyDeviceIds = new Set();
   const recentDevices = [];
   let onlineNow = 0;
 
+  for (const m of vipRaw) {
+    const devKey = m.deviceId || ("vip_only:" + m.id);
+    allTimeDevices.add(devKey);
+    const exp = Number(m.expiresAt || 0);
+    if (!m.revoked && exp > now) {
+      activeVipDeviceIds.add(devKey);
+    }
+  }
+  for (const m of vipRaw) {
+    const devKey = m.deviceId || ("vip_only:" + m.id);
+    if (!activeVipDeviceIds.has(devKey)) {
+      expiredOnlyDeviceIds.add(devKey);
+    }
+  }
+
+  const nonExpiredUsersSet = new Set(activeVipDeviceIds);
   for (const u of usrRaw) {
-    if (u.deviceId) allTimeDevices.add(u.deviceId);
+    if (u.deviceId) {
+      allTimeDevices.add(u.deviceId);
+      if (!expiredOnlyDeviceIds.has(u.deviceId)) nonExpiredUsersSet.add(u.deviceId);
+    }
   }
 
   for (const s of seenRaw) {
-    if (s.deviceId) allTimeDevices.add(s.deviceId);
+    if (s.deviceId) {
+      allTimeDevices.add(s.deviceId);
+      if (!expiredOnlyDeviceIds.has(s.deviceId)) nonExpiredUsersSet.add(s.deviceId);
+    }
     const lastSeen = Number(s.lastSeen || 0);
     const isOnline = (now - lastSeen) <= 15 * 60 * 1000;
     if (isOnline) onlineNow++;
@@ -1112,6 +1136,7 @@ async function handleAdminMembers(request, env) {
       onlineNow,
       visitors24h: seenRaw.length,
       allTimeUsers: allTimeDevices.size,
+      activeTotalUsers: nonExpiredUsersSet.size,
       activeVipCount,
       expiringSoonCount,
       expiredVipCount,
