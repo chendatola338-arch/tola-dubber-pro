@@ -828,7 +828,7 @@ async function _0x11ba(base, text, voice, rate, workerIdx = 0) {
   for (let t = 0; t < urls.length; t++) {
     const u = urls[t];
     if (u === vercelTts && !_vercelTtsAvail) continue;
-    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 7500);
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), t === 0 ? 5500 : 7500);
     try {
       const r = await fetch(u, {
         method: 'POST',
@@ -850,7 +850,7 @@ async function _0x11ba(base, text, voice, rate, workerIdx = 0) {
       return b;
     } catch (e) {
       err = e;
-      if (t + 1 < urls.length) await sleep(150);
+      if (t + 1 < urls.length) await sleep(60);
     } finally {
       clearTimeout(to);
     }
@@ -886,10 +886,10 @@ const gen = async (i, workerIdx = 0) => {
 const txt = _0x1176(segs[i].km), voice = _0x14ea(segs[i]);
 await _0x141e(i, await _0x11cb(base, txt, voice, '+8%', 300, workerIdx));
 };
-// Dual-Cloud 4-stream pipelined generation (balances Vercel /api/tts + Cloudflare /tts with zero errors)
-const CONC = Math.min(4, Math.max(1, q.length));
+// Dual-Cloud pipelined generation (up to 8 parallel streams split across Vercel /api/tts + Cloudflare /tts)
+const CONC = Math.min(_vercelTtsAvail ? 8 : 5, Math.max(1, q.length));
 await Promise.all(Array.from({ length: CONC }, async (_, workerIdx) => {
-await sleep(workerIdx * 50);
+await sleep(workerIdx * 20);
 while (q.length) {
 const i = q.shift();
 try {
@@ -898,14 +898,14 @@ done++;
 } catch (e) {
 failed.push(i);
 }
-const remSec = Math.max(1, Math.ceil((total - done) * 0.35));
+const remSec = Math.max(1, Math.ceil((total - done) * 0.22));
 const pctV = 75 + Math.round((done / Math.max(1, total)) * 23);
 setProgress(pctV, 'Generating Khmer voice (' + done + '/' + total + ') · ~' + remSec + 's remaining...', 'Khmer Voice');
 log('Generating Khmer voice… ' + done + '/' + total);
 }
 }));
 for (let pass = 0; pass < 2 && failed.length; pass++) {
-await sleep(200);
+await sleep(80);
 const retryList = failed.splice(0, failed.length);
 await Promise.all(retryList.map(async (i, rIdx) => {
 try {
@@ -2334,6 +2334,57 @@ function detectPitchF0(pcm, sampleRate = 16000) {
   return pitches[Math.floor(pitches.length * 0.5)];
 }
 
+// Shared tail-latency hedge racer: starts backup in parallel if primary hangs past hedgeDelayMs
+function raceHedgedRequest(primaryFn, backupFn, hedgeDelayMs = 8500) {
+  return new Promise((resolve, reject) => {
+    const ctrl1 = new AbortController();
+    const ctrl2 = new AbortController();
+    let settled = false, backupStarted = false, pending = 1, lastErr = null, hedgeTimer = null;
+
+    const finishOk = (val, abortOther) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hedgeTimer);
+      try { abortOther.abort(); } catch (_) {}
+      resolve(val);
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      if (err && err.fatal) {
+        settled = true;
+        clearTimeout(hedgeTimer);
+        try { ctrl1.abort(); } catch (_) {}
+        try { ctrl2.abort(); } catch (_) {}
+        reject(err);
+        return;
+      }
+      lastErr = err;
+      pending--;
+      if (!backupStarted) {
+        clearTimeout(hedgeTimer);
+        launchBackup();
+        return;
+      }
+      if (pending <= 0) {
+        settled = true;
+        clearTimeout(hedgeTimer);
+        reject(lastErr || new Error('Request failed'));
+      }
+    };
+
+    const launchBackup = () => {
+      if (settled || backupStarted) return;
+      backupStarted = true;
+      pending++;
+      Promise.resolve().then(() => backupFn(ctrl2.signal)).then(v => finishOk(v, ctrl1), fail);
+    };
+
+    hedgeTimer = setTimeout(launchBackup, hedgeDelayMs);
+    Promise.resolve().then(() => primaryFn(ctrl1.signal)).then(v => finishOk(v, ctrl2), fail);
+  });
+}
+
 async function listenNisay(resumed) {
   const nisayKey = getNisayKey();
   if (!nisayKey) throw new Error('Please enter your NISAY API Key in the Providers tab.');
@@ -2363,81 +2414,85 @@ async function listenNisay(resumed) {
     transcribePrompt = 'ドラマの対話を正確に文字起こしし、BGMや泣き声は無視してください。';
   }
 
-  // Primary: nisay-transcribe (direct + CF worker proxy), Backup: gemini-4-hydrogen-stt (verified healthy; avoid broken nisay-n3-transcriber)
+  // Ordered for model diversity + instant failover: primary -> diverse STT model -> CF worker proxies
   const endpoints = [
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe', timeout: 45000 },
-    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'nisay-transcribe', timeout: 45000 },
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'gemini-4-hydrogen-stt', timeout: 45000 },
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe', timeout: 55000 }
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe', timeout: 20000 },
+    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'gemini-4-hydrogen-stt', timeout: 20000 },
+    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'nisay-transcribe', timeout: 24000 },
+    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'gemini-4-hydrogen-stt', timeout: 26000 }
   ];
 
   let lastServerErr = '';
   let serverErrorCount = 0;
 
-  async function transcribeOneChunk(chunkFile, partLabel) {
-    for (let attempt = 1; attempt <= endpoints.length; attempt++) {
-      const ep = endpoints[attempt - 1];
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), ep.timeout || 45000);
-      try {
-        const form = new FormData();
-        form.append('file', chunkFile, chunkFile.name || 'audio.wav');
-        form.append('model', ep.model || 'nisay-transcribe');
-        form.append('language', (srcLang && srcLang !== 'auto') ? srcLang : 'auto');
-        form.append('response_format', 'verbose_json');
-        form.append('prompt', transcribePrompt);
+  async function callSttEndpoint(ep, chunkFile, externalSignal) {
+    const controller = new AbortController();
+    const onExtAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
+    const timeoutId = setTimeout(() => controller.abort(), ep.timeout || 20000);
+    try {
+      const form = new FormData();
+      form.append('file', chunkFile, chunkFile.name || 'audio.wav');
+      form.append('model', ep.model || 'nisay-transcribe');
+      form.append('language', (srcLang && srcLang !== 'auto') ? srcLang : 'auto');
+      form.append('response_format', 'verbose_json');
+      form.append('prompt', transcribePrompt);
 
-        const reqHeaders = {};
-        if (ep.useAuthHeader) {
-          reqHeaders['Authorization'] = 'Bearer ' + nisayKey;
-        }
+      const reqHeaders = {};
+      if (ep.useAuthHeader) reqHeaders['Authorization'] = 'Bearer ' + nisayKey;
 
-        const resp = await fetch(ep.url, {
-          method: 'POST',
-          headers: reqHeaders,
-          body: form,
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-
-        if (resp.status === 422) {
-          return [];
-        }
-        if (resp.status === 403) throw new Error('NISAY 403 Forbidden: API key expired or invalid.');
-        if (resp.status === 429 || resp.status >= 500) {
-          const errData = await resp.json().catch(() => ({}));
-          const errMsg = errData.error?.message || ('Server ' + resp.status + ' Unavailable');
-          lastServerErr = errMsg;
-          if (attempt >= 2 && attempt < endpoints.length) {
-            blog('↻ ' + (partLabel || 'Audio') + ': switching to backup server (' + ep.model + ' ' + resp.status + ')…', 'w');
-          }
-          if (attempt < endpoints.length) {
-            await sleep(700 * attempt);
-            continue;
-          }
-          return null;
-        }
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => '');
-          lastServerErr = 'HTTP ' + resp.status + ': ' + errText.slice(0, 100);
-          if (attempt < endpoints.length) {
-            await sleep(500 * attempt);
-            continue;
-          }
-          return null;
-        }
-
-        const data = await resp.json();
-        const segs = data.segments || [];
-        if (!segs.length && data.text && data.text.trim()) {
-          return [{ start: 0, end: 3.5, text: data.text.trim() }];
-        }
-        return segs;
-      } catch (err) {
-        clearTimeout(timeoutId);
-        if (String(err.message || '').includes('403 Forbidden')) throw err;
+      const resp = await fetch(ep.url, { method: 'POST', headers: reqHeaders, body: form, signal: controller.signal });
+      if (resp.status === 422) return [];
+      if (resp.status === 403) {
+        const fatalErr = new Error('NISAY 403 Forbidden: API key expired or invalid.');
+        fatalErr.fatal = true;
+        throw fatalErr;
+      }
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        const errMsg = errData.error?.message || ('HTTP ' + resp.status);
+        lastServerErr = errMsg;
+        throw new Error(errMsg);
+      }
+      const data = await resp.json();
+      const segs = data.segments || [];
+      if (!segs.length && data.text && data.text.trim()) {
+        return [{ start: 0, end: 3.5, text: data.text.trim() }];
+      }
+      return segs;
+    } catch (err) {
+      if (!err.fatal) {
         lastServerErr = err.name === 'AbortError' ? 'Request timeout' : (err.message || String(err));
-        if (attempt < endpoints.length) await sleep(600 * attempt);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExtAbort);
+    }
+  }
+
+  async function transcribeOneChunk(chunkFile, partLabel) {
+    try {
+      // Hedge primary against diverse backup STT model after 8.5s to crush tail latency
+      return await raceHedgedRequest(
+        (sig) => callSttEndpoint(endpoints[0], chunkFile, sig),
+        (sig) => callSttEndpoint(endpoints[1], chunkFile, sig),
+        8500
+      );
+    } catch (err) {
+      if (err && err.fatal) throw err;
+    }
+
+    for (let idx = 2; idx < endpoints.length; idx++) {
+      blog('↻ ' + (partLabel || 'Audio') + ': switching to backup server (' + endpoints[idx].model + ')…', 'w');
+      await sleep(250);
+      try {
+        return await callSttEndpoint(endpoints[idx], chunkFile, null);
+      } catch (err) {
+        if (err && err.fatal) throw err;
       }
     }
     return null;
@@ -2446,7 +2501,7 @@ async function listenNisay(resumed) {
   const allCues = [];
   if (a && a.total > 0) {
     const totalChunks = a.total;
-    const CHUNK_CONC = Math.min(3, totalChunks);
+    const CHUNK_CONC = Math.min(4, totalChunks);
     log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' parallel streams)…');
 
     const pcmChunks = new Array(totalChunks);
@@ -2454,7 +2509,6 @@ async function listenNisay(resumed) {
     const chunkResults = new Array(totalChunks);
     let chunksDone = 0;
 
-    // Pipelined producer-consumer: decode chunk k and fire transcription with gentle concurrency (3 streams) to avoid gateway 502s
     let nextExtractIdx = 0;
     const extractNext = async () => {
       const k = nextExtractIdx++;
@@ -2477,7 +2531,7 @@ async function listenNisay(resumed) {
     };
 
     await Promise.all(Array.from({ length: CHUNK_CONC }, async (_, workerIdx) => {
-      if (workerIdx > 0) await sleep(150 * workerIdx);
+      if (workerIdx > 0) await sleep(40 * workerIdx);
       while (true) {
         const k = await extractNext();
         if (k === -1) break;
@@ -2519,7 +2573,7 @@ async function listenNisay(resumed) {
         const startMin = Math.floor(chunkOffsetSec / 60) + ':' + String(Math.floor(chunkOffsetSec % 60)).padStart(2, '0');
         const endMin = Math.floor((chunkOffsetSec + a.CHs) / 60) + ':' + String(Math.floor((chunkOffsetSec + a.CHs) % 60)).padStart(2, '0');
         const partLabel = `Part ${k + 1}/${totalChunks}`;
-        await sleep(1000);
+        await sleep(300);
         const rescued = await transcribeOneChunk(chunkFiles[k], partLabel);
         chunkFiles[k] = null;
         chunkResults[k] = rescued;
@@ -2784,13 +2838,14 @@ async function translateNisay() {
   if (!total) return;
 
   log('NISAY Turbo AI is analyzing characters & translating ' + total + ' lines...');
-  const batchSize = 24; // Larger 24-line batches give AI fuller scene conversation context to track male/female speakers
+  // Adaptive batch sizing keeps scene context while saturating parallel translation workers even on shorter videos
+  const batchSize = total <= 10 ? total : total <= 28 ? Math.ceil(total / 2) : total <= 64 ? 16 : 22;
   const batches = [];
   for (let p = 0; p < total; p += batchSize) {
     batches.push(need.slice(p, p + batchSize));
   }
 
-  const CONCURRENCY = 4;
+  const CONCURRENCY = 5;
   let done = 0;
 
   const fastSystemPrompt = 'You are a Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
@@ -2840,20 +2895,20 @@ async function translateNisay() {
       return { i: idx, t: seg.text, v: hint, gap };
     });
 
-    // Tiered Ultra-Fast Route:
-    // 1) Direct /v1/chat/completions (gemini-4-hydrogen-translate -> gemini-4-hydrogen-low, ~3.8-7s)
-    // 2) Cloudflare Worker proxy fallback
-    // 3) Legacy /v1/translate fallback
     const routes = [
-      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 22000 },
-      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-low', timeout: 22000 },
-      { type: 'chat', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey), useAuth: false, model: 'gemini-4-hydrogen-translate', timeout: 24000 },
-      { type: 'translate', url: 'https://api.nisay.store/v1/translate', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 24000 }
+      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 15000 },
+      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-low', timeout: 15000 },
+      { type: 'chat', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey), useAuth: false, model: 'gemini-4-hydrogen-translate', timeout: 18000 },
+      { type: 'translate', url: 'https://api.nisay.store/v1/translate', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 18000 }
     ];
 
-    for (let attempt = 1; attempt <= routes.length; attempt++) {
-      const rt = routes[attempt - 1];
+    async function callTranslateRoute(rt, externalSignal) {
       const controller = new AbortController();
+      const onExtAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', onExtAbort, { once: true });
+      }
       const to = setTimeout(() => controller.abort(), rt.timeout);
       try {
         const reqHeaders = { 'Content-Type': 'application/json' };
@@ -2883,23 +2938,23 @@ async function translateNisay() {
           body: JSON.stringify(bodyObj),
           signal: controller.signal
         });
-        clearTimeout(to);
-
-        if (resp.status === 403) throw new Error('NISAY 403 Forbidden: API key expired or invalid.');
+        if (resp.status === 403) {
+          const fatalErr = new Error('NISAY 403 Forbidden: API key expired or invalid.');
+          fatalErr.fatal = true;
+          throw fatalErr;
+        }
         if (resp.status === 429 || resp.status >= 500 || !resp.ok) {
-          blog('⚠ NISAY ' + rt.model + ' busy (' + resp.status + '), fast switch ' + attempt + '/' + routes.length + '...', 'w');
-          await sleep(300);
-          continue;
+          throw new Error('HTTP ' + resp.status);
         }
 
         const data = await resp.json();
-        let appliedCount = 0;
-
+        const updates = [];
         if (rt.type === 'chat') {
           let content = String(data?.choices?.[0]?.message?.content || '').trim();
           content = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
           const m = content.match(/\[[\s\S]*\]/);
           if (m) content = m[0];
+          content = content.replace(/,\s*([\]}])/g, '$1');
           const parsed = JSON.parse(content);
           if (!Array.isArray(parsed) || !parsed.length) throw new Error('Empty JSON array from ' + rt.model);
 
@@ -2907,33 +2962,53 @@ async function translateNisay() {
             const idx = (typeof item.i === 'number' && item.i >= 0 && item.i < ids.length) ? item.i : pos;
             const segIdx = ids[idx];
             if (segIdx !== undefined && (item.km || item.text)) {
-              applyTranslatedLine(segIdx, item.km || item.text, item.g);
-              appliedCount++;
+              updates.push({ segIdx, rawKm: item.km || item.text, g: item.g });
             }
           });
         } else {
           const trList = data.translations || [];
           trList.forEach((item, idx) => {
             if (ids[idx] !== undefined && item && item.text) {
-              applyTranslatedLine(ids[idx], item.text, null);
-              appliedCount++;
+              updates.push({ segIdx: ids[idx], rawKm: item.text, g: null });
             }
           });
         }
-
-        if (!appliedCount) throw new Error('No translations parsed from ' + rt.model);
-
-        done += appliedCount;
-        const pct = 45 + Math.round((Math.min(done, total) / total) * 30);
-        setProgress(pct, 'Translating & detecting character genders (' + Math.min(done, total) + '/' + total + ')...', 'NISAY Translating');
-        log('Translating with NISAY ' + rt.model + ' [' + category + ']… ' + Math.min(done, total) + '/' + total);
-        return;
-      } catch (err) {
+        if (!updates.length) throw new Error('No translations parsed from ' + rt.model);
+        return { model: rt.model, updates };
+      } finally {
         clearTimeout(to);
-        if (String(err.message || '').includes('403 Forbidden')) throw err;
-        if (attempt === routes.length) throw err;
-        await sleep(250);
+        if (externalSignal) externalSignal.removeEventListener('abort', onExtAbort);
       }
+    }
+
+    let winner = null;
+    try {
+      winner = await raceHedgedRequest(
+        (sig) => callTranslateRoute(routes[0], sig),
+        (sig) => callTranslateRoute(routes[1], sig),
+        6500
+      );
+    } catch (err) {
+      if (err && err.fatal) throw err;
+      for (let attempt = 2; attempt < routes.length; attempt++) {
+        blog('⚠ NISAY ' + routes[attempt - 1].model + ' busy, fast switch ' + (attempt + 1) + '/' + routes.length + '...', 'w');
+        await sleep(100);
+        try {
+          winner = await callTranslateRoute(routes[attempt], null);
+          break;
+        } catch (err2) {
+          if (err2 && err2.fatal) throw err2;
+          if (attempt === routes.length - 1) throw err2;
+        }
+      }
+    }
+
+    if (winner && winner.updates) {
+      winner.updates.forEach(u => applyTranslatedLine(u.segIdx, u.rawKm, u.g));
+      done += winner.updates.length;
+      const pct = 45 + Math.round((Math.min(done, total) / total) * 30);
+      setProgress(pct, 'Translating & detecting character genders (' + Math.min(done, total) + '/' + total + ')...', 'NISAY Translating');
+      log('Translating with NISAY ' + winner.model + ' [' + category + ']… ' + Math.min(done, total) + '/' + total);
     }
   }
 
@@ -3000,11 +3075,11 @@ const ok = () => { cleanup(); resolve() }, bad = () => { cleanup(); reject(new E
 const cleanup = () => { v.removeEventListener('loadedmetadata', ok); v.removeEventListener('error', bad) };
 v.addEventListener('loadedmetadata', ok, { once: true }); v.addEventListener('error', bad, { once: true });
 });
+const cleanupAudioPromise = (startStep <= 1 && !isResume) ? _0x13da().catch(() => {}) : Promise.resolve();
 if (startStep <= 1) {
 step(1, 'on');
 if (!isResume) {
-await _0x13da();
-await _0x140d({ status: 'running', step: 1, pasted, listenChunkIdx: 0, listenSegs: [], segs: [], voiceSel: $('voice').value, _0x14fb: mode });
+_0x140d({ status: 'running', step: 1, pasted, listenChunkIdx: 0, listenSegs: [], segs: [], voiceSel: $('voice').value, _0x14fb: mode }).catch(() => {});
 } else {
 blog('↻ Resuming Step 1 (speech recognition) from saved progress…', 'k');
 }
@@ -3059,6 +3134,7 @@ blog('↻ Resuming Step 3 (Khmer voice synthesis) from saved audio clips…', 'k
 voiceSel = resumed.voiceSel || $('voice').value;
 await _0x142f();
 }
+await cleanupAudioPromise;
 let vnote = '';
 if ($('voice').value !== 'device') { try { await _0x120f() } catch (e) { vnote = ' (no voice audio — see the note under the script, then press 🔊 Voice to retry)' } }
 _0x1440();
