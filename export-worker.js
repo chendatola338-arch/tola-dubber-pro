@@ -77,10 +77,15 @@ function createPagedTarget(m, mime) {
       if (!totalSize) return new Blob([], { type: mime });
       const lastIdx = Math.floor((totalSize - 1) / BLOCK);
       const rem = totalSize - lastIdx * BLOCK;
-      const parts = blocks.slice(0, lastIdx);
-      parts.push(blocks[lastIdx].subarray(0, rem));
+      // Convert 2MB blocks incrementally and null each slot so WebKit never holds 2x full-video buffers
+      const partBlobs = [];
+      for (let i = 0; i <= lastIdx; i++) {
+        const chunk = (i === lastIdx) ? blocks[i].subarray(0, rem) : blocks[i];
+        partBlobs.push(new Blob([chunk]));
+        blocks[i] = null;
+      }
       blocks.length = 0;
-      return new Blob(parts, { type: mime });
+      return new Blob(partBlobs, { type: mime });
     }
   };
 }
@@ -367,7 +372,7 @@ async function encodeAudioOnlyAacWithFFmpeg(c0, c1, len, sr, fileForOrigDecode, 
 }
 
 async function runMediabunnyStreamCopy(m, aacCfg, job) {
-  const { file, durHint, vGain, isBgmActive, speechWindows } = job;
+  const { file, durHint, vGain, isBgmActive, speechWindows, preEncodedAacBlob: providedAacBlob } = job;
   let { voicePcm, voiceSampleRate } = job;
   const input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS });
   let audioInput = null;
@@ -387,72 +392,77 @@ async function runMediabunnyStreamCopy(m, aacCfg, job) {
     const decCfg = await track.getDecoderConfig();
     if (!decCfg) throw new Error('NEEDS_FFMPEG: missing decoder config');
 
-    postProgress(14, 'Mixing Khmer voice & Smart BGM (192kbps AAC)…');
+    let preEncodedAacBlob = providedAacBlob || null;
     const sr = aacCfg ? aacCfg.sr : 44100;
-    const base = buildStereoBaseFromVoice(voicePcm, voiceSampleRate, dur, sr);
-    c0 = base.c0;
-    c1 = base.c1;
-    const len = base.len;
+    let len = 0;
 
-    let needFFmpegOrigDecode = false;
-    if (vGain > 0.001) {
-      const atrk = await input.getPrimaryAudioTrack();
-      if (atrk) {
-        if ((await atrk.canDecode()) && m.AudioSampleSink) {
-          try {
-            // AudioSampleSink works inside Web Workers (unlike AudioBufferSink which calls window-only AudioBuffer!)
-            const asink = new m.AudioSampleSink(atrk);
-            const gainAt = makeDuckLookup(isBgmActive ? speechWindows : [], vGain);
-            let lastAudioPct = 14;
-            for await (const smp of asink.samples()) {
-              try {
-                const nCh = smp.numberOfChannels || 1;
-                const bLen = smp.numberOfFrames;
-                const bSr = smp.sampleRate;
-                const ts = smp.timestamp;
-                const b0 = new Float32Array(smp.allocationSize({ planeIndex: 0, format: 'f32-planar' }) / 4);
-                smp.copyTo(b0, { planeIndex: 0, format: 'f32-planar' });
-                let b1 = b0;
-                if (nCh > 1) {
-                  b1 = new Float32Array(smp.allocationSize({ planeIndex: 1, format: 'f32-planar' }) / 4);
-                  smp.copyTo(b1, { planeIndex: 1, format: 'f32-planar' });
+    if (!preEncodedAacBlob) {
+      postProgress(14, 'Mixing Khmer voice & Smart BGM (192kbps AAC)…');
+      const base = buildStereoBaseFromVoice(voicePcm, voiceSampleRate, dur, sr);
+      c0 = base.c0;
+      c1 = base.c1;
+      len = base.len;
+
+      let needFFmpegOrigDecode = false;
+      if (vGain > 0.001) {
+        const atrk = await input.getPrimaryAudioTrack();
+        if (atrk) {
+          if ((await atrk.canDecode()) && m.AudioSampleSink) {
+            try {
+              // AudioSampleSink works inside Web Workers (unlike AudioBufferSink which calls window-only AudioBuffer!)
+              const asink = new m.AudioSampleSink(atrk);
+              const gainAt = makeDuckLookup(isBgmActive ? speechWindows : [], vGain);
+              let lastAudioPct = 14;
+              for await (const smp of asink.samples()) {
+                try {
+                  const nCh = smp.numberOfChannels || 1;
+                  const bLen = smp.numberOfFrames;
+                  const bSr = smp.sampleRate;
+                  const ts = smp.timestamp;
+                  const b0 = new Float32Array(smp.allocationSize({ planeIndex: 0, format: 'f32-planar' }) / 4);
+                  smp.copyTo(b0, { planeIndex: 0, format: 'f32-planar' });
+                  let b1 = b0;
+                  if (nCh > 1) {
+                    b1 = new Float32Array(smp.allocationSize({ planeIndex: 1, format: 'f32-planar' }) / 4);
+                    smp.copyTo(b1, { planeIndex: 1, format: 'f32-planar' });
+                  }
+                  mixChunkIntoStereo(c0, c1, len, sr, b0, b1, bSr, bLen, ts, gainAt);
+                  const ap = Math.min(24, 14 + Math.round((ts / dur) * 10));
+                  if (ap > lastAudioPct) {
+                    lastAudioPct = ap;
+                    postProgress(ap, 'Mixing original BGM audio… ' + ap + '%');
+                  }
+                } finally {
+                  try { smp.close(); } catch (_) {}
                 }
-                mixChunkIntoStereo(c0, c1, len, sr, b0, b1, bSr, bLen, ts, gainAt);
-                const ap = Math.min(24, 14 + Math.round((ts / dur) * 10));
-                if (ap > lastAudioPct) {
-                  lastAudioPct = ap;
-                  postProgress(ap, 'Mixing original BGM audio… ' + ap + '%');
-                }
-              } finally {
-                try { smp.close(); } catch (_) {}
+              }
+            } catch (audErr) {
+              if (!aacCfg) {
+                needFFmpegOrigDecode = true;
+              } else {
+                throw new Error('NEEDS_FFMPEG: ' + (audErr && audErr.message || audErr));
               }
             }
-          } catch (audErr) {
-            if (!aacCfg) {
-              needFFmpegOrigDecode = true;
-            } else {
-              throw new Error('NEEDS_FFMPEG: ' + (audErr && audErr.message || audErr));
-            }
+          } else if (!aacCfg) {
+            needFFmpegOrigDecode = true;
+          } else {
+            throw new Error('NEEDS_FFMPEG: audio track requires FFmpeg decode');
           }
-        } else if (!aacCfg) {
-          needFFmpegOrigDecode = true;
-        } else {
-          throw new Error('NEEDS_FFMPEG: audio track requires FFmpeg decode');
         }
       }
-    }
 
-    // Hybrid zero-OOM path for iOS Safari / browsers missing WebCodecs AudioEncoder:
-    // Encode ONLY the tiny ~4MB AAC audio track in FFmpeg, free WASM, then remux video+audio packets with Mediabunny PagedTarget!
-    let preEncodedAacBlob = null;
-    if (!aacCfg) {
-      preEncodedAacBlob = await encodeAudioOnlyAacWithFFmpeg(
-        c0, c1, len, sr,
-        needFFmpegOrigDecode ? file : null,
-        vGain, isBgmActive, speechWindows
-      );
-      c0 = null;
-      c1 = null;
+      // If WebCodecs AAC is unavailable (iOS Safari / Chrome iOS), encode tiny ~4MB AAC via FFmpeg,
+      // then ask main thread to TERMINATE this Worker so 100% of WASM RAM is reclaimed before remuxing!
+      if (!aacCfg) {
+        const audioBlob = await encodeAudioOnlyAacWithFFmpeg(
+          c0, c1, len, sr,
+          needFFmpegOrigDecode ? file : null,
+          vGain, isBgmActive, speechWindows
+        );
+        c0 = null;
+        c1 = null;
+        return { needFreshRemuxWorker: true, audioBlob, dur };
+      }
     }
 
     postProgress(42, 'Direct video stream copy (0% re-encoding)…');
@@ -688,13 +698,16 @@ async function runFFmpegStreamCopy(job) {
 self.onmessage = async (e) => {
   const job = e.data;
   try {
-    postProgress(10, 'Initializing fast MP4 export worker…');
-    const aacCfg = await detectWorkerAacSupport();
+    postProgress(job && job.preEncodedAacBlob ? 40 : 10, job && job.preEncodedAacBlob ? 'Starting clean MP4 remux worker…' : 'Initializing fast MP4 export worker…');
+    const aacCfg = job && job.preEncodedAacBlob ? null : await detectWorkerAacSupport();
     let result = null;
     try {
       const m = await loadMediabunny();
-      // Runs BOTH pure WebCodecs (when aacCfg != null) AND Hybrid FFmpeg-audio + Mediabunny PagedTarget (for iOS Safari!)
       result = await runMediabunnyStreamCopy(m, aacCfg, job);
+      if (result && result.needFreshRemuxWorker) {
+        self.postMessage({ type: 'need_remux_worker', audioBlob: result.audioBlob, dur: result.dur });
+        return;
+      }
     } catch (err) {
       const msg = String(err && err.message || err);
       if (!msg.startsWith('NEEDS_FFMPEG:') && !msg.includes('codec')) {

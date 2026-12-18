@@ -1034,11 +1034,12 @@ for (let i = 0; i < f; i++) { c[i] *= i / f; c[d.length - 1 - i] *= i / f }
 return o;
 }
 const ev0dur = () => (Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 1);
-async function _0x1264(pl, total, sr = 44100) {
+async function _0x1264(pl, total, sr = 44100, rawFloat32 = false) {
 let maxEnd = total || 1;
 for (const p of pl) if (p && p.b) maxEnd = Math.max(maxEnd, (p.st || 0) + p.b.duration);
 const len = Math.max(1, Math.ceil(maxEnd * sr));
-const out = _mac().createBuffer(1, len, sr), d = out.getChannelData(0);
+const out = rawFloat32 ? null : _mac().createBuffer(1, len, sr);
+const d = rawFloat32 ? new Float32Array(len) : out.getChannelData(0);
 for (const p of pl) {
 if (!p || !p.b) continue;
 const src = p.b.getChannelData(0), sLen = src.length, sSr = p.b.sampleRate;
@@ -1059,7 +1060,7 @@ d[i] += (s0 + (s1 - s0) * frac) * 1.3;
 let pk = 0;
 for (let i = 0; i < len; i += 4) pk = Math.max(pk, Math.abs(d[i]));
 if (pk > 0.98) { const k = 0.98 / pk; for (let i = 0; i < len; i++) d[i] *= k }
-return out;
+return rawFloat32 ? d : out;
 }
 function _0x1275(buf, sec) {
 const n = Math.max(1, Math.floor(sec * buf.sampleRate)), o = _mac().createBuffer(1, n, buf.sampleRate), c = o.getChannelData(0);
@@ -1695,7 +1696,7 @@ return { blob: outBlob, dur, ext: outExt };
 } finally { try { input.dispose() } catch (_) { } }
 }
 
-function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, isBgmActive, speechWindows) {
+function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, isBgmActive, speechWindows, preEncodedAacBlob = null) {
   return new Promise((resolve, reject) => {
     if (typeof Worker === 'undefined') {
       reject(new Error('WORKER_UNAVAILABLE'));
@@ -1703,7 +1704,7 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
     }
     let worker = null;
     try {
-      worker = new Worker('./export-worker.js?v=worker_samplesink_v70', { type: 'module' });
+      worker = new Worker('./export-worker.js?v=worker_isolated_v71', { type: 'module' });
     } catch (err) {
       reject(new Error('WORKER_UNAVAILABLE'));
       return;
@@ -1715,7 +1716,7 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
         worker = null;
       }
     };
-    worker.onmessage = (ev) => {
+    worker.onmessage = async (ev) => {
       const d = ev.data;
       if (!d) return;
       if (d.type === 'progress') {
@@ -1723,6 +1724,16 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
         if (d.msg) log(d.msg);
       } else if (d.type === 'log') {
         if (d.msg) blog(d.msg, d.kind || '');
+      } else if (d.type === 'need_remux_worker') {
+        // Terminate FFmpeg worker immediately so 300-500MB WASM heap is reclaimed BEFORE Mediabunny remuxing starts!
+        settled = true;
+        cleanup();
+        try {
+          const finalRes = await runWorkerExport(file, null, voiceSampleRate, d.dur || durHint, 0, false, [], d.audioBlob);
+          resolve(finalRes);
+        } catch (remuxErr) {
+          reject(remuxErr);
+        }
       } else if (d.type === 'done') {
         settled = true;
         cleanup();
@@ -1739,18 +1750,18 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
       cleanup();
       reject(new Error((ev && ev.message) || 'WORKER_UNAVAILABLE'));
     };
-    worker.postMessage(
-      {
-        file,
-        voicePcm: voiceFloat32,
-        voiceSampleRate,
-        durHint,
-        vGain,
-        isBgmActive,
-        speechWindows
-      },
-      [voiceFloat32.buffer]
-    );
+    const payload = {
+      file,
+      voicePcm: voiceFloat32 || null,
+      voiceSampleRate,
+      durHint,
+      vGain,
+      isBgmActive,
+      speechWindows,
+      preEncodedAacBlob: preEncodedAacBlob || null
+    };
+    const transfers = (voiceFloat32 && voiceFloat32.buffer) ? [voiceFloat32.buffer] : [];
+    worker.postMessage(payload, transfers);
   });
 }
 function makeExportFilename(ext) {
@@ -1908,14 +1919,19 @@ const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera
 if (!isMobileDevice && window.showSaveFilePicker) { try { handle = await showSaveFilePicker({ suggestedName: makeExportFilename('mp4'), types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] }) } catch (e) { if (e && e.name === 'AbortError') return log('Export cancelled.'); handle = null } }
 const btn = $('exp'); busy(true, 'export'); btn.disabled = true; $('replay').disabled = true; $('go').disabled = true;
 v.pause(); _0x12b9(); dubbing = false;
+// On mobile (especially iPhone WKWebView/Safari), temporarily release <video> hardware decoder buffers during export
+const durHint = ev0dur();
+const savedVidSrc = isMobileDevice ? v.src : '';
+const savedVidTime = isMobileDevice ? (v.currentTime || 0) : 0;
+if (isMobileDevice && savedVidSrc) {
+  try { v.removeAttribute('src'); v.load(); } catch (_) {}
+}
 let result = null;
 try {
 log('Preparing Khmer voice track…'); _0x1495(6);
 const targetSr = 24000;
-let voice = await _0x1264(await _0x1297(), ev0dur(), targetSr);
-const voiceFloat32 = new Float32Array(voice.getChannelData(0));
-const voiceSr = voice.sampleRate;
-voice = null;
+const voiceFloat32 = await _0x1264(await _0x1297(), durHint, targetSr, true);
+const voiceSr = targetSr;
 // Free cached AudioBuffers & transcription PCM on main thread immediately so Safari/Android stays well below RAM limits
 _cachedPcm = null;
 if (typeof _ttsAudioCache !== 'undefined' && _ttsAudioCache && _ttsAudioCache.size > 40) _ttsAudioCache.clear();
@@ -1927,7 +1943,6 @@ const vGain = (+$('vol').value || 0) / 100;
 const bgmEl = $('bgmMode');
 const isBgmActive = bgmEl ? bgmEl.checked : true;
 const speechWins = (_speechWindows || []).map(w => ({ start: w.start, end: w.end }));
-const durHint = ev0dur();
 
 let rawExport = null;
 try {
@@ -1952,6 +1967,13 @@ result = await _0x131f(rawExport.blob, rawExport.ext || 'mp4', handle);
 result.dur = rawExport.dur || durHint;
 rawExport = null;
 } catch (e) { log('⚠ Export failed: ' + (e && e.name ? e.name + ' – ' : '') + (e.message || e)); try { blog(String(e && e.stack || e).split('\n').slice(0, 4).join(' | '), 'w') } catch (_) { } }
+if (isMobileDevice && savedVidSrc) {
+  try {
+    v.src = savedVidSrc;
+    v.load();
+    v.addEventListener('loadedmetadata', () => { try { v.currentTime = savedVidTime; } catch (_) {} }, { once: true });
+  } catch (_) {}
+}
 busy(false); btn.disabled = false; $('replay').disabled = false; if ($('goWrap') && !$('goWrap').hidden) _0x14b7({ disabled: false });
 if (result) _0x1352(result);
 }
