@@ -877,7 +877,7 @@ function requireAdminAuth(request, env) {
 async function listAllKvMetadata(kv, prefix) {
   const items = [];
   let cursor;
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < 50; page++) {
     const res = await kv.list({ prefix, cursor, limit: 1000 });
     if (res && Array.isArray(res.keys)) {
       for (const k of res.keys) {
@@ -961,6 +961,7 @@ async function handleVipSync(request, env) {
   }
 
   if (deviceId) {
+    const seenKey = "seen:" + deviceId;
     const seenMeta = {
       deviceId,
       isVip: isVipActive,
@@ -970,10 +971,23 @@ async function handleVipSync(request, env) {
       lastSeen: now,
       device
     };
-    await kv.put("seen:" + deviceId, "1", {
+    const prevSeen = await kv.get(seenKey).catch(() => null);
+    await kv.put(seenKey, "1", {
       metadata: seenMeta,
       expirationTtl: 86400
     });
+    if (!prevSeen) {
+      const usrKey = "usr:" + deviceId;
+      const prevUsr = await kv.get(usrKey, "json").catch(() => null);
+      const usrMeta = {
+        deviceId,
+        device,
+        isVip: isVipActive,
+        firstSeen: prevUsr?.firstSeen || now,
+        lastSeen: now
+      };
+      await kv.put(usrKey, JSON.stringify(usrMeta), { metadata: usrMeta });
+    }
   }
 
   return json(responsePayload);
@@ -989,16 +1003,23 @@ async function handleAdminMembers(request, env) {
   }
 
   const now = Date.now();
-  const [vipRaw, seenRaw] = await Promise.all([
+  const [vipRaw, seenRaw, usrRaw] = await Promise.all([
     listAllKvMetadata(kv, "vip:"),
-    listAllKvMetadata(kv, "seen:")
+    listAllKvMetadata(kv, "seen:"),
+    listAllKvMetadata(kv, "usr:")
   ]);
 
   const seenByVipId = new Map();
+  const allTimeDevices = new Set();
   const recentDevices = [];
   let onlineNow = 0;
 
+  for (const u of usrRaw) {
+    if (u.deviceId) allTimeDevices.add(u.deviceId);
+  }
+
   for (const s of seenRaw) {
+    if (s.deviceId) allTimeDevices.add(s.deviceId);
     const lastSeen = Number(s.lastSeen || 0);
     const isOnline = (now - lastSeen) <= 15 * 60 * 1000;
     if (isOnline) onlineNow++;
@@ -1028,6 +1049,7 @@ async function handleAdminMembers(request, env) {
   const members = [];
 
   for (const m of vipRaw) {
+    allTimeDevices.add(m.deviceId || ("vip_only:" + m.id));
     const exp = Number(m.expiresAt || 0);
     const seen = Math.max(Number(m.lastSeen || 0), seenByVipId.get(m.id) || 0);
     const isOnline = (now - seen) <= 15 * 60 * 1000;
@@ -1089,6 +1111,7 @@ async function handleAdminMembers(request, env) {
     stats: {
       onlineNow,
       visitors24h: seenRaw.length,
+      allTimeUsers: allTimeDevices.size,
       activeVipCount,
       expiringSoonCount,
       expiredVipCount,

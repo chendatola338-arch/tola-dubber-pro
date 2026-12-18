@@ -435,9 +435,14 @@
           <div class="sub">អ្នកកំពុងបើកវេបសាយឥឡូវ</div>
         </div>
         <div class="glass stat">
+          <div class="lbl">🌐 អ្នកប្រើសរុបទាំងអស់</div>
+          <div id="stAllTime" class="val cyan">0</div>
+          <div class="sub">សរុបគ្រប់ពេល (VIP + Free)</div>
+        </div>
+        <div class="glass stat">
           <div class="lbl">👥 អ្នកប្រើ ២៤ ម៉ោងចុងក្រោយ</div>
           <div id="stVisitors" class="val cyan">0</div>
-          <div class="sub">ឧបករណ៍សរុប (VIP + Free)</div>
+          <div class="sub">ឧបករណ៍ក្នុង ១ ថ្ងៃចុងក្រោយ</div>
         </div>
         <div class="glass stat">
           <div class="lbl">💳 បង់លុយសរុប (PayWay)</div>
@@ -654,6 +659,7 @@
         const otherCount = Math.max(0, list.length - paywayCount);
 
         $('stOnline').textContent = String(st.onlineNow || 0);
+        $('stAllTime').textContent = String(st.allTimeUsers != null ? st.allTimeUsers : Math.max(st.visitors24h || 0, list.length));
         $('stVisitors').textContent = String(st.visitors24h || 0);
         $('stPaid').textContent = String(paywayCount);
         $('stPaidSub').textContent = 'ចំណូល $' + paywayRevenue.toFixed(2) + (otherCount ? (' · កូដ/ផ្សេងៗ ' + otherCount) : '');
