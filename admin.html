@@ -433,6 +433,11 @@
           <div class="sub">ឧបករណ៍សរុប (VIP + Free)</div>
         </div>
         <div class="glass stat">
+          <div class="lbl">💳 បង់លុយសរុប (PayWay)</div>
+          <div id="stPaid" class="val green">0</div>
+          <div id="stPaidSub" class="sub">ចំណូលសរុប $0.00</div>
+        </div>
+        <div class="glass stat">
           <div class="lbl">👑 សមាជិក VIP សកម្ម</div>
           <div id="stActive" class="val">0</div>
           <div class="sub">មិនទាន់ផុតកំណត់</div>
@@ -452,6 +457,7 @@
       <section class="glass toolbar">
         <div class="tabs" id="filterTabs">
           <button class="tab on" data-filter="all" type="button">VIP ទាំងអស់</button>
+          <button class="tab" data-filter="paid" type="button">💳 បង់តាម PayWay</button>
           <button class="tab" data-filter="active" type="button">កំពុងសកម្ម</button>
           <button class="tab" data-filter="soon" type="button">ជិតផុត (≤5ថ្ងៃ)</button>
           <button class="tab" data-filter="expired" type="button">ផុតកំណត់</button>
@@ -622,8 +628,16 @@
       }
 
       function renderStats(st) {
+        const list = (dashboardData && dashboardData.members) || [];
+        const paywayList = list.filter(m => String(m.method || '').startsWith('ABA_PAYWAY'));
+        const paywayCount = paywayList.length || st.paidVipCount || 0;
+        const paywayRevenue = paywayList.reduce((acc, m) => acc + (Number(m.amount) || 0), 0) || Number(st.paidRevenue || 0);
+        const otherCount = Math.max(0, list.length - paywayCount);
+
         $('stOnline').textContent = String(st.onlineNow || 0);
         $('stVisitors').textContent = String(st.visitors24h || 0);
+        $('stPaid').textContent = String(paywayCount);
+        $('stPaidSub').textContent = 'ចំណូល $' + paywayRevenue.toFixed(2) + (otherCount ? (' · កូដ/ផ្សេងៗ ' + otherCount) : '');
         $('stActive').textContent = String(st.activeVipCount || 0);
         $('stSoon').textContent = String(st.expiringSoonCount || 0);
         $('stExpired').textContent = String((st.expiredVipCount || 0) + (st.revokedCount || 0));
@@ -665,6 +679,7 @@
         }
 
         const members = (dashboardData.members || []).filter(m => {
+          if (activeFilter === 'paid' && !String(m.method || '').startsWith('ABA_PAYWAY')) return false;
           if (activeFilter === 'active' && m.status !== 'active') return false;
           if (activeFilter === 'soon' && !(m.status === 'active' && m.daysLeft <= 5)) return false;
           if (activeFilter === 'expired' && m.status !== 'expired') return false;

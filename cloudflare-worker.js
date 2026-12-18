@@ -1022,6 +1022,9 @@ async function handleAdminMembers(request, env) {
   let expiringSoonCount = 0;
   let expiredVipCount = 0;
   let revokedCount = 0;
+  let paidVipCount = 0;
+  let paidActiveCount = 0;
+  let paidRevenue = 0;
   const members = [];
 
   for (const m of vipRaw) {
@@ -1031,6 +1034,8 @@ async function handleAdminMembers(request, env) {
     const msLeft = exp - now;
     const daysLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 86400000)) : 0;
     const hoursLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 3600000)) : 0;
+    const amtNum = Number(m.amount) || 0;
+    const isPayway = String(m.method || "").startsWith("ABA_PAYWAY");
 
     let status = "active";
     if (m.revoked) {
@@ -1042,6 +1047,12 @@ async function handleAdminMembers(request, env) {
     } else {
       activeVipCount++;
       if (daysLeft <= 5) expiringSoonCount++;
+    }
+
+    if (isPayway) {
+      paidVipCount++;
+      paidRevenue += amtNum;
+      if (status === "active") paidActiveCount++;
     }
 
     members.push({
@@ -1082,6 +1093,9 @@ async function handleAdminMembers(request, env) {
       expiringSoonCount,
       expiredVipCount,
       revokedCount,
+      paidVipCount,
+      paidActiveCount,
+      paidRevenue: Number(paidRevenue.toFixed(2)),
       totalVipRecords: members.length
     },
     members,
