@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="km">
+<html lang="km" translate="no" class="notranslate">
 <head>
   <meta charset="utf-8" />
+  <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#050817" />
-  <title>TOLA Dubber PRO – Admin Member Dashboard</title>
+  <title>TOLA Dubber PRO – ផ្ទាំងគ្រប់គ្រង Admin</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@600;700&amp;family=Noto+Sans+Khmer:wght@400;600;700&amp;display=swap" rel="stylesheet" />
@@ -380,19 +381,19 @@
     }
   </style>
 </head>
-<body>
+<body class="notranslate" translate="no">
   <div class="wrap">
     <header class="glass top">
       <div class="brand">
         <div class="logo">T</div>
         <div>
-          <h1>TOLA Dubber PRO · Admin Dashboard</h1>
+          <h1>TOLA Dubber PRO · ផ្ទាំងគ្រប់គ្រង Admin</h1>
           <p id="syncStatusTxt">គ្រប់គ្រងសមាជិក VIP និងអ្នកប្រើប្រាស់វេបសាយ</p>
         </div>
       </div>
       <div class="top-acts">
         <a class="btn" href="/">← ត្រឡប់ទៅវេបសាយ</a>
-        <button id="refreshBtn" class="btn" type="button" style="display:none;">🔄 Refresh</button>
+        <button id="refreshBtn" class="btn" type="button" style="display:none;">🔄 ផ្ទុកឡើងវិញ</button>
         <button id="addMemberBtn" class="btn btn-primary" type="button" style="display:none;">＋ បង្កើត VIP</button>
         <button id="logoutBtn" class="btn btn-red" type="button" style="display:none;">ចាកចេញ</button>
       </div>
@@ -406,11 +407,11 @@
       <p>បញ្ចូលពាក្យសម្ងាត់ Admin ដើម្បីមើលចំនួនអ្នកកំពុងប្រើប្រាស់វេបសាយ និងថ្ងៃផុតកំណត់របស់សមាជិក VIP។</p>
       <div id="loginErr" class="notice err" style="display:none;"></div>
       <div class="field">
-        <label for="adminPassInput">Admin Password</label>
-        <input id="adminPassInput" class="input" type="password" placeholder="បញ្ចូល Admin Password..." autocomplete="current-password" />
+        <label for="adminPassInput">ពាក្យសម្ងាត់ Admin</label>
+        <input id="adminPassInput" class="input" type="password" placeholder="បញ្ចូលពាក្យសម្ងាត់ Admin..." autocomplete="current-password" />
       </div>
       <div class="field">
-        <label for="workerBaseInput">Cloudflare Worker API URL</label>
+        <label for="workerBaseInput">តំណ API (Cloudflare Worker)</label>
         <input id="workerBaseInput" class="input" type="url" value="https://autumn-smoke-5a70.chendatola338.workers.dev" />
       </div>
       <button id="loginBtn" class="btn btn-primary" type="button" style="width:100%;justify-content:center;padding:12px;">
@@ -422,7 +423,7 @@
     <main id="dashView" style="display:none;">
       <section class="stats">
         <div class="glass stat">
-          <div class="lbl">🟢 កំពុង Online (១៥ នាទី)</div>
+          <div class="lbl">🟢 កំពុងប្រើឥឡូវ (១៥ នាទី)</div>
           <div id="stOnline" class="val green">0</div>
           <div class="sub">អ្នកកំពុងបើកវេបសាយឥឡូវ</div>
         </div>
@@ -458,7 +459,7 @@
           <button class="tab" data-filter="visitors" type="button">ឧបករណ៍ ២៤ម៉ោង</button>
         </div>
         <div class="search-box">
-          <input id="searchInput" class="input" type="search" placeholder="ស្វែងរក Tran ID, Plan, iPhone/Android..." style="padding:8px 12px;font-size:13px;" />
+          <input id="searchInput" class="input" type="search" placeholder="ស្វែងរក Tran ID, កញ្ចប់, ឧបករណ៍..." style="padding:8px 12px;font-size:13px;" />
         </div>
       </section>
 
@@ -530,19 +531,16 @@
         el._t = setTimeout(() => el.classList.remove('show'), 2600);
       }
 
+      const KH_MONTHS = ['មករា', 'កុម្ភៈ', 'មីនា', 'មេសា', 'ឧសភា', 'មិថុនា', 'កក្កដា', 'សីហា', 'កញ្ញា', 'តុលា', 'វិច្ឆិកា', 'ធ្នូ'];
       function fmtDate(ts) {
         if (!ts) return '—';
-        try {
-          return new Date(ts).toLocaleString('km-KH', {
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-          });
-        } catch (_) {
-          return new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
-        }
+        const d = new Date(ts);
+        const day = String(d.getDate()).padStart(2, '0');
+        const mon = KH_MONTHS[d.getMonth()] || '';
+        const yr = d.getFullYear();
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        return `${day} ${mon} ${yr} · ${hh}:${mm}`;
       }
 
       function fmtAgo(ts, now) {
@@ -650,13 +648,13 @@
             return;
           }
           container.innerHTML =
-            '<table><thead><tr><th>ស្ថានភាព</th><th>ឧបករណ៍ / Device ID</th><th>ប្រភេទ User</th><th>សកម្មភាពចុងក្រោយ</th></tr></thead><tbody>' +
+            '<table><thead><tr><th>ស្ថានភាព</th><th>ឧបករណ៍ / លេខសម្គាល់</th><th>ប្រភេទអ្នកប្រើ</th><th>សកម្មភាពចុងក្រោយ</th></tr></thead><tbody>' +
             list.map(d => {
               const badge = d.isVip
-                ? '<span class="pill active">👑 VIP (' + escHtml(d.plan || 'Active') + ')</span>'
-                : '<span class="pill expired">Free User</span>';
+                ? '<span class="pill active">👑 VIP (' + escHtml(d.plan || 'សកម្ម') + ')</span>'
+                : '<span class="pill expired">អ្នកប្រើឥតគិតថ្លៃ</span>';
               return '<tr>' +
-                '<td><span class="dot ' + (d.isOnline ? 'on' : '') + '"></span> ' + (d.isOnline ? 'Online' : 'Offline') + '</td>' +
+                '<td><span class="dot ' + (d.isOnline ? 'on' : '') + '"></span> ' + (d.isOnline ? 'កំពុងប្រើ' : 'មិនសកម្ម') + '</td>' +
                 '<td><b>' + escHtml(d.device) + '</b><div class="mono">' + escHtml(d.deviceId) + '</div></td>' +
                 '<td>' + badge + (d.vipId ? '<div class="mono">' + escHtml(d.vipId) + '</div>' : '') + '</td>' +
                 '<td>' + fmtAgo(d.lastSeen, now) + '<div style="font-size:11px;color:var(--dim);">' + fmtDate(d.lastSeen) + '</div></td>' +
@@ -689,7 +687,7 @@
             let pill = '';
             if (m.status === 'revoked') pill = '<span class="pill revoked">បានបិទសិទ្ធិ</span>';
             else if (m.status === 'expired') pill = '<span class="pill expired">ផុតកំណត់</span>';
-            else if (m.daysLeft <= 5) pill = '<span class="pill soon">សល់ ' + m.daysLeft + ' ថ្ងៃ (' + m.hoursLeft + 'h)</span>';
+            else if (m.daysLeft <= 5) pill = '<span class="pill soon">សល់ ' + m.daysLeft + ' ថ្ងៃ (' + m.hoursLeft + ' ម៉ោង)</span>';
             else pill = '<span class="pill active">សល់ ' + m.daysLeft + ' ថ្ងៃ</span>';
 
             const toggleBtn = m.revoked
@@ -697,14 +695,14 @@
               : '<button class="btn btn-sm btn-red" data-act="revoke" data-id="' + escHtml(m.id) + '" type="button">បិទ VIP</button>';
 
             return '<tr>' +
-              '<td><div style="display:flex;align-items:center;gap:6px;"><span class="dot ' + (m.isOnline ? 'on' : '') + '"></span><b>' + escHtml(m.device || 'User') + '</b></div><div class="mono">' + escHtml(m.id) + '</div></td>' +
+              '<td><div style="display:flex;align-items:center;gap:6px;"><span class="dot ' + (m.isOnline ? 'on' : '') + '"></span><b>' + escHtml(m.device || 'អ្នកប្រើ') + '</b></div><div class="mono">' + escHtml(m.id) + '</div></td>' +
               '<td><b>' + escHtml(m.planTitle) + '</b><div style="font-size:11px;color:var(--dim);">$' + escHtml(m.amount) + ' · ' + escHtml(m.method) + '</div></td>' +
               '<td>' + pill + '</td>' +
               '<td>' + fmtDate(m.expiresAt) + '<div style="font-size:11px;color:var(--dim);">ចាប់ផ្តើម៖ ' + fmtDate(m.createdAt) + '</div></td>' +
-              '<td>' + (m.isOnline ? '<b style="color:var(--green);">Online</b> · ' : '') + fmtAgo(m.lastSeen, now) + '</td>' +
+              '<td>' + (m.isOnline ? '<b style="color:var(--green);">កំពុងប្រើ</b> · ' : '') + fmtAgo(m.lastSeen, now) + '</td>' +
               '<td><div class="acts-cell">' +
-                '<button class="btn btn-sm" data-act="extend" data-days="7" data-id="' + escHtml(m.id) + '" type="button">+7d</button>' +
-                '<button class="btn btn-sm" data-act="extend" data-days="30" data-id="' + escHtml(m.id) + '" type="button">+30d</button>' +
+                '<button class="btn btn-sm" data-act="extend" data-days="7" data-id="' + escHtml(m.id) + '" type="button">+7 ថ្ងៃ</button>' +
+                '<button class="btn btn-sm" data-act="extend" data-days="30" data-id="' + escHtml(m.id) + '" type="button">+30 ថ្ងៃ</button>' +
                 toggleBtn +
                 '<button class="btn btn-sm btn-red" data-act="delete" data-id="' + escHtml(m.id) + '" type="button">លុប</button>' +
               '</div></td>' +
