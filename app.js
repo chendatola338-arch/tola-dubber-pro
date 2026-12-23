@@ -743,6 +743,25 @@ await _0x140d({ status: 'running', step: 1, listenChunkIdx: k + 1, listenSegs: _
 }
 return _0x10dd(out);
 }
+function buildVoiceHint(seg) {
+  if (!seg) return 'unknown';
+  if (seg._sttGender === 'f' || seg._sttGender === 'm') {
+    return seg._sttGender === 'f' ? 'female_stt' : 'male_stt';
+  }
+  const p = seg.pitch || 0;
+  const c = seg._pitchClarity || 0;
+  const f = seg._pitchFrames || 0;
+  if (f >= 5 && c >= 0.80) {
+    if (p >= 210) return 'strong_female_' + p + 'Hz';
+    if (p >= 72 && p <= 136) return 'strong_male_' + p + 'Hz';
+  }
+  if (f >= 3 && c >= 0.68) {
+    if (p >= 182) return 'likely_female_' + p + 'Hz';
+    if (p >= 70 && p <= 155) return 'likely_male_' + p + 'Hz';
+  }
+  return p > 0 ? 'uncertain_bgm_mix' : 'unknown';
+}
+
 async function translate() {
 const need = segs.map((s, i) => i).filter(i => !segs[i].km);
 for (let pass = 0; pass < 4; pass++) {
@@ -750,14 +769,27 @@ const todo = need.filter(i => !segs[i].km); if (!todo.length) break;
 const stepSz = pass < 2 ? 15 : 5;
 for (let p = 0; p < todo.length; p += stepSz) {
 const ids = todo.slice(p, p + stepSz);
-const prompt = 'Translate each line into natural, spoken Khmer (ភាសាខ្មែរ) for video dubbing: concise, conversational, keep names. Also infer speaker gender ("m" for male or "f" for female) based on who is TALKING (not who is being addressed). When addressing a female (e.g. 姑娘/小姐/夫人), speaker is male ("m"). When addressing a male (e.g. 少爷/王爷/陛下/哥), speaker is female ("f"). Self-pronouns: 朕/本王/本少爷/老子 = "m"; 臣妾/本宫/小女/妾身 = "f". Return ONLY a JSON array with exactly one object {"i":id,"g":"m"|"f","km":"Khmer text"} per input line, using the same i. Never skip a line.\n' + JSON.stringify(ids.map(i => ({ i, g: segs[i].g || '', text: segs[i].text })));
+const prevCtx = ids[0] > 0 ? segs.slice(Math.max(0, ids[0] - 3), ids[0]).map(s => s.text) : [];
+const items = ids.map(i => {
+  const prev = i > 0 ? segs[i - 1] : null;
+  const gap = prev ? Number(Math.max(0, segs[i].t - (prev.e || prev.t)).toFixed(2)) : 0;
+  return { i, v: buildVoiceHint(segs[i]), gap, text: segs[i].text };
+});
+const payload = prevCtx.length ? { prev_context: prevCtx, lines: items } : items;
+const prompt = 'Translate each line into natural, spoken Khmer (ភាសាខ្មែរ) for drama dubbing: concise, conversational, match pronouns to speaker gender (ប្រុស: បាទ/បង, ស្រី: ចាស/អូន), zero CJK characters remaining. Follow the storyline roles ("c", e.g. hero/heroine/mom/guard/narrator) and infer speaker gender ("m" male or "f" female) accurately from who is TALKING + vocal hint "v" + Q&A turn-taking:\n' +
+  '- Addressing a wife (老婆/娘子) = "m"; Addressing a husband (老公/夫君/相公) = "f".\n' +
+  '- Titles like 少爷/公子/王爷/陛下/大哥/老板/先生/爸/បង are VERY OFTEN spoken by MEN (guards/brothers/sons) — never assume female without scene/voice proof.\n' +
+  '- Self-identity: 朕/本王/本少爷/老子/微臣/为夫/我娶你 = "m"; 臣妾/本宫/小女/奴婢/我怀孕了/我嫁给你 = "f".\n' +
+  '- Story recapper/narrator summarizing 3rd-person actions: keep consistent single narrator gender.\n' +
+  'Return ONLY a JSON array with one object {"i":id,"c":"role","g":"m"|"f","km":"Khmer text"} per item in lines, using the same i.\n' + JSON.stringify(payload);
 try {
 const a = await gem([{ text: prompt }], { rounds: 6 });
 (Array.isArray(a) ? a : []).forEach(o => {
 if (o && ids.includes(+o.i) && String(o.km || '').trim()) {
 const s = segs[+o.i];
 s.km = String(o.km).trim();
-if (o.g === 'f' || o.g === 'm') s.g = o.g;
+if (o.g === 'f' || o.g === 'm') s._aiGender = o.g;
+if (o.c || o.s) s._role = String(o.c || o.s).trim().toLowerCase().slice(0, 32);
 }
 });
 await _0x140d({ status: 'running', step: 2, segs: _0x13fc(segs) });
@@ -2256,10 +2288,10 @@ const step = (n, st) => {
 
 let _cachedPcm = null;
 
-function detectPitchF0(pcm, sampleRate = 16000) {
-  if (!pcm || pcm.length < 512) return 0;
-  // Analyze up to 1.2s from middle of utterance for YIN CMNDF fundamental pitch detection
-  const maxSamples = 19200;
+function analyzeVoicePitch(pcm, sampleRate = 16000) {
+  if (!pcm || pcm.length < 512) return { pitch: 0, clarity: 0, voicedFrames: 0 };
+  // Analyze up to 1.4s from middle of utterance for YIN CMNDF fundamental pitch detection
+  const maxSamples = 22400;
   const startOff = pcm.length > maxSamples ? Math.floor((pcm.length - maxSamples) / 2) : 0;
   const rawView = pcm.length > maxSamples ? pcm.subarray(startOff, startOff + maxSamples) : pcm;
 
@@ -2278,7 +2310,7 @@ function detectPitchF0(pcm, sampleRate = 16000) {
   const hopSize = 480; // 30ms hop
   const minLag = Math.floor(sampleRate / 330); // ~48 (330 Hz max)
   const maxLag = Math.floor(sampleRate / 70);  // ~228 (70 Hz min)
-  const pitches = [];
+  const samples = [];
 
   let maxEnergy = 0;
   for (let i = 0; i + winSize <= view.length; i += hopSize) {
@@ -2325,13 +2357,26 @@ function detectPitchF0(pcm, sampleRate = 16000) {
       bestTau = bestTau * 2;
     }
     if (bestTau > 0) {
-      pitches.push(sampleRate / bestTau);
+      samples.push({ hz: sampleRate / bestTau, clarity: Math.max(0, 1 - cmndf[bestTau]) });
     }
   }
 
-  if (!pitches.length) return 0;
-  pitches.sort((a, b) => a - b);
-  return pitches[Math.floor(pitches.length * 0.5)];
+  if (!samples.length) return { pitch: 0, clarity: 0, voicedFrames: 0 };
+  const sortedHz = samples.map(s => s.hz).sort((a, b) => a - b);
+  const medianHz = sortedHz[Math.floor(sortedHz.length * 0.5)];
+  const consistent = samples.filter(s => Math.abs(s.hz - medianHz) <= medianHz * 0.2);
+  const avgClarity = consistent.length
+    ? consistent.reduce((acc, s) => acc + s.clarity, 0) / consistent.length
+    : 0;
+  return {
+    pitch: medianHz,
+    clarity: Number(avgClarity.toFixed(2)),
+    voicedFrames: consistent.length
+  };
+}
+
+function detectPitchF0(pcm, sampleRate = 16000) {
+  return analyzeVoicePitch(pcm, sampleRate).pitch;
 }
 
 // Shared tail-latency hedge racer: starts backup in parallel if primary hangs past hedgeDelayMs
@@ -2612,14 +2657,21 @@ async function listenNisay(resumed) {
         if (!text) return;
 
         let pitch = 0;
+        let pitchClarity = 0;
+        let pitchFrames = 0;
         let acousticGender = '';
         if (_cachedPcm && _cachedPcm.length) {
           const sIdx = Math.max(0, Math.floor(sSec * 16000));
           const eIdx = Math.min(_cachedPcm.length, Math.floor(eSec * 16000));
           if (eIdx > sIdx + 512) {
-            pitch = Math.round(detectPitchF0(_cachedPcm.subarray(sIdx, eIdx)));
-            if (pitch >= 185) acousticGender = 'f';
-            else if (pitch >= 70 && pitch <= 145) acousticGender = 'm';
+            const pv = analyzeVoicePitch(_cachedPcm.subarray(sIdx, eIdx));
+            pitch = Math.round(pv.pitch || 0);
+            pitchClarity = pv.clarity || 0;
+            pitchFrames = pv.voicedFrames || 0;
+            if (pitchFrames >= 4 && pitchClarity >= 0.72) {
+              if (pitch >= 182) acousticGender = 'f';
+              else if (pitch >= 70 && pitch <= 155) acousticGender = 'm';
+            }
           }
         }
 
@@ -2636,6 +2688,8 @@ async function listenNisay(resumed) {
           km: '',
           speaker: spk,
           pitch: pitch,
+          _pitchClarity: pitchClarity,
+          _pitchFrames: pitchFrames,
           acousticGender: acousticGender,
           _sttGender: segGender,
           g: defaultG
@@ -2653,14 +2707,17 @@ async function listenNisay(resumed) {
         const eSec = typeof seg.end === 'number' ? seg.end : parseFloat(seg.end) || (sSec + 2.2);
         const text = String(seg.text || '').trim();
         if (!text) return;
+        const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
+        const segGender = segTag.includes('female') ? 'f' : segTag.includes('male') ? 'm' : '';
         allCues.push({
           t: Math.max(0, sSec),
           s: Math.max(0, sSec),
           e: Math.max(sSec + 0.4, eSec),
           text: text,
           km: '',
-          speaker: 'S0 (♂ តួប្រុស)',
-          g: 'm'
+          speaker: segGender === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)',
+          _sttGender: segGender,
+          g: segGender
         });
       });
     }
@@ -2692,11 +2749,13 @@ async function listenNisay(resumed) {
 // INTELLIGENT DRAMA GENDER DETECTION ENGINE
 // ==========================================
 
-// Only match UNAMBIGUOUS spouse vocatives & gender self-identities (never titles like 少爷/大哥/兄弟/王爷/陛下/បង that men say!)
+// Only match UNAMBIGUOUS spouse vocatives & first-person gender self-identities (never titles like 少爷/大哥/兄弟/王爷/陛下/បង that men say!)
 const FEMALE_VOCATIVES = /(?:老婆|娘子|爱妻|ប្រពន្ធ(?:សម្លាញ់|សំលាញ់|ខ្ញុំ|អើយ))/;
 const MALE_VOCATIVES = /(?:夫君|相公|老公|郎君|លោកប្តី|លោកប្ដី|ប្តី(?:សម្លាញ់|សំលាញ់|អើយ)|ប្ដី(?:សម្លាញ់|សំលាញ់|អើយ))/;
-const FEMALE_SELF = /(?:臣妾|本宫|妾身|小女|小女子|奴婢|奴家|为妻|为母|哀家|老娘|本姑娘|小妹我|妹妹我|姑娘我|娘子我|姑奶奶|我老公|我丈夫|我夫君|ខ្ញុំជាស្រី|ខ្ញុំជាស្ត្រី|ខ្ញុំជាកូនស្រី|ខ្ញុំម្ចាស់ជាស្រី|ខ្ញុំម្ចាស់ជាស្នំ|ខ្ញុំជាម្តាយ|ខ្ញុំជាម្ដាយ|ខ្ញុំជាប្រពន្ធ|ខ្ញុំជាភរិយា|ប្តីខ្ញុំ|ប្ដីខ្ញុំ|ប្តីរបស់ខ្ញុំ|ប្ដីរបស់ខ្ញុំ)/;
-const MALE_SELF = /(?:朕|本王|本少爷|老子|微臣|末将|贫僧|为夫|为父|老夫|在下|俺|本官|卑职|小婿|本座|为师|本帅|兄弟我|老子我|小僧|老道|老朽|为兄|我老婆|我妻子|我媳妇|ខ្ញុំជាបុរស|ខ្ញុំជាប្រុស|ខ្ញុំជាកូនប្រុស|ខ្ញុំម្ចាស់ជាមេទ័ព|ខ្ញុំជាប្តី|ខ្ញុំជាប្ដី|ខ្ញុំជាឪពុក|ខ្ញុំជាបងប្រុស|ប្រពន្ធខ្ញុំ|ប្រពន្ធរបស់ខ្ញុំ|ភរិយាខ្ញុំ)/;
+const FEMALE_SELF = /(?:臣妾|本宫|妾身|小女|小女子|奴婢|奴家|为妻|为母|哀家|老娘|本姑娘|小妹我|妹妹我|姑娘我|娘子我|姑奶奶|我老公|我丈夫|我夫君|我怀孕了|我嫁给你|我是她妈|我是你妈|我是你姐|我是你妹|我当妈的|ខ្ញុំជាស្រី|ខ្ញុំជាស្ត្រី|ខ្ញុំជាកូនស្រី|ខ្ញុំម្ចាស់ជាស្រី|ខ្ញុំម្ចាស់ជាស្នំ|ខ្ញុំជាម្តាយ|ខ្ញុំជាម្ដាយ|ខ្ញុំជាប្រពន្ធ|ខ្ញុំជាភរិយា|ខ្ញុំមានផ្ទៃពោះ|ខ្ញុំជាបងស្រី|ខ្ញុំជាប្អូនស្រី|ប្តីខ្ញុំ|ប្ដីខ្ញុំ|ប្តីរបស់ខ្ញុំ|ប្ដីរបស់ខ្ញុំ)/;
+const MALE_SELF = /(?:朕|本王|本少爷|老子|微臣|末将|贫僧|为夫|为父|老夫|在下|俺|本官|卑职|小婿|本座|为师|本帅|兄弟我|老子我|小僧|老道|老朽|为兄|我老婆|我妻子|我媳妇|我娶你|我一个大男人|我是你爸|我是你爹|我是你哥|我是你弟|ខ្ញុំជាបុរស|ខ្ញុំជាប្រុស|ខ្ញុំជាកូនប្រុស|ខ្ញុំម្ចាស់ជាមេទ័ព|ខ្ញុំជាប្តី|ខ្ញុំជាប្ដី|ខ្ញុំជាឪពុក|ខ្ញុំជាប៉ា|ខ្ញុំជាបងប្រុស|ខ្ញុំជាប្អូនប្រុស|ប្រពន្ធខ្ញុំ|ប្រពន្ធរបស់ខ្ញុំ|ភរិយាខ្ញុំ)/;
+const KHMER_FEMALE_PARTICLE = /(?:^|[\s។,!?])(?:ចាស|ចា៎|ចាស៎|នាងខ្ញុំ)(?:[\s។,!?]|$)/;
+const KHMER_MALE_PARTICLE = /(?:^|[\s។,!?])(?:បាទ|បាទ៎)(?:[\s។,!?]|$)/;
 
 function inferDramaGender(origText, kmText) {
   const orig = String(origText || '');
@@ -2747,35 +2806,50 @@ function extractAiGender(text) {
 function resolveSegmentGenders(segments) {
   if (!segments || !segments.length) return;
 
-  // Pass 1: Fuse Drama Semantics + Acoustic Voice Pitch + STT Gender + AI Gender
+  // Pass 1: Fuse Drama Semantics + Storyline AI + Verified Clean Voice Pitch + Khmer Particles
   segments.forEach((s) => {
     const orig = s.text || '';
     const km = s.km || '';
     const { gender: parsedG, cleanText } = extractAiGender(km);
     if (cleanText) s.km = cleanText;
 
-    // Only treat genuine AI-assigned gender as aiG (never raw placeholder defaults)
     const aiG = (parsedG === 'f' || parsedG === 'm') ? parsedG
       : (s._aiGender === 'f' || s._aiGender === 'm') ? s._aiGender : '';
     const sttG = (s._sttGender === 'f' || s._sttGender === 'm') ? s._sttGender : '';
     const semG = inferDramaGender(orig, s.km);
+
+    // Match Khmer polite response particle (never let male voice say "ចាស" or female say "បាទ")
+    const hasKmF = KHMER_FEMALE_PARTICLE.test(s.km || '');
+    const hasKmM = KHMER_MALE_PARTICLE.test(s.km || '');
+    const kmParticleG = (hasKmF && !hasKmM) ? 'f' : (hasKmM && !hasKmF) ? 'm' : '';
+
     const pitch = s.pitch || 0;
-    const strongPitchG = pitch >= 205 ? 'f' : (pitch >= 70 && pitch <= 138) ? 'm' : '';
-    const medPitchG = pitch >= 185 ? 'f' : (pitch >= 70 && pitch <= 148) ? 'm' : '';
+    const clarity = s._pitchClarity || 0;
+    const vFrames = s._pitchFrames || 0;
+    const cleanSoloPitch = vFrames >= 5 && clarity >= 0.80;
+    const strongPitchG = cleanSoloPitch
+      ? (pitch >= 212 ? 'f' : (pitch >= 72 && pitch <= 134) ? 'm' : '')
+      : '';
+    const medPitchG = (vFrames >= 3 && clarity >= 0.68)
+      ? (pitch >= 182 ? 'f' : (pitch >= 70 && pitch <= 155) ? 'm' : '')
+      : '';
 
     if (semG === 'f' || semG === 'm') {
-      // Explicit spouse/self-identity proof (e.g. 老婆 -> m, 老公 -> f, 本王 -> m, 臣妾 -> f)
       s.g = semG;
       s._aiGender = semG;
       s._gConf = 'semantic';
-    } else if (aiG && (!medPitchG || aiG === medPitchG || !strongPitchG)) {
-      // Trust story-aware AI gender unless acoustic pitch is unmistakably extreme (>=205Hz F0 or <=138Hz F0)
+    } else if (aiG && (!strongPitchG || aiG === strongPitchG)) {
       s.g = aiG;
       s._gConf = medPitchG === aiG ? 'ai_acoustic' : 'ai_explicit';
+    } else if (kmParticleG && (!strongPitchG || kmParticleG === strongPitchG)) {
+      s.g = kmParticleG;
+      s._gConf = 'semantic';
     } else if (strongPitchG) {
-      // Unmistakable YIN F0 pitch overrides when AI didn't know or guessed opposite
       s.g = strongPitchG;
       s._gConf = 'acoustic_strong';
+    } else if (aiG) {
+      s.g = aiG;
+      s._gConf = 'ai_explicit';
     } else if (sttG) {
       s.g = sttG;
       s._gConf = 'stt_explicit';
@@ -2788,7 +2862,30 @@ function resolveSegmentGenders(segments) {
     }
   });
 
-  // Pass 2: Conversational Continuity Smoothing (do NOT blindly flip gender on pauses!)
+  // Pass 2: Character Role Consistency (if AI identified a recurring character tag s._role, unify outlier lines)
+  const roleVotes = new Map();
+  const weightOf = (conf) => conf === 'semantic' ? 4 : conf === 'ai_acoustic' ? 3 : conf === 'acoustic_strong' ? 3 : conf === 'ai_explicit' ? 2 : 1;
+  segments.forEach(s => {
+    const role = String(s._role || '').trim().toLowerCase();
+    if (!role || role === 'unknown' || role === 'other' || role === 'speaker' || (s.g !== 'm' && s.g !== 'f')) return;
+    if (!roleVotes.has(role)) roleVotes.set(role, { m: 0, f: 0 });
+    const v = roleVotes.get(role);
+    v[s.g] += weightOf(s._gConf);
+  });
+  segments.forEach(s => {
+    const role = String(s._role || '').trim().toLowerCase();
+    const v = role ? roleVotes.get(role) : null;
+    if (!v || s._gConf === 'semantic' || s._gConf === 'acoustic_strong') return;
+    if (v.m >= v.f + 2 && s.g !== 'm') {
+      s.g = 'm';
+      s._gConf = 'role_voted';
+    } else if (v.f >= v.m + 2 && s.g !== 'f') {
+      s.g = 'f';
+      s._gConf = 'role_voted';
+    }
+  });
+
+  // Pass 3: Conversational Continuity Smoothing (fill any missing gender without blindly flipping scenes)
   for (let i = 0; i < segments.length; i++) {
     const cur = segments[i];
     const prev = segments[i - 1];
@@ -2804,15 +2901,16 @@ function resolveSegmentGenders(segments) {
     }
   }
 
-  // Pass 3: Remove isolated sub-second single-line flips between matching speakers unless strongly evidenced
+  // Pass 4: Remove isolated sub-1.6s single-line flips between identical speakers unless high-confidence or Q&A turn
   for (let i = 1; i < segments.length - 1; i++) {
     const prev = segments[i - 1];
     const cur = segments[i];
     const next = segments[i + 1];
 
-    if (prev.g === next.g && cur.g !== prev.g && cur._gConf !== 'semantic' && cur._gConf !== 'acoustic_strong') {
+    if (prev.g === next.g && cur.g !== prev.g && cur._gConf !== 'semantic' && cur._gConf !== 'acoustic_strong' && cur._gConf !== 'ai_acoustic') {
       const dur = (cur.e || cur.t) - cur.t;
-      if (dur < 1.5) {
+      const isQaTurn = /[?？]$/.test((prev.text || '').trim()) || /[?？]$/.test((cur.text || '').trim());
+      if (dur < 1.6 && !isQaTurn) {
         cur.g = prev.g;
       }
     }
@@ -2848,19 +2946,21 @@ async function translateNisay() {
   const CONCURRENCY = 5;
   let done = 0;
 
-  const fastSystemPrompt = 'You are a Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
-    'Translate EVERY line completely into natural spoken Khmer ONLY (ZERO Chinese/English/CJK characters left in "km", NO extra spaces between Khmer words). ' +
-    'Each input item has "t" (dialogue), "v" (measured vocal pitch hint from original audio), and "gap" (seconds since previous line). ' +
-    'Detect speaker gender ACCURATELY ("m" for Male, "f" for Female) by following the conversation scene + vocal hint "v": ' +
-    '1. Addressing a wife (老婆, 娘子, 爱妻) -> "m"; Addressing a husband (老公, 夫君, 相公) -> "f". ' +
-    '2. Male titles like 少爷, 公子, 王爷, 陛下, 将军, 大人, 大哥, 兄弟, 老板, 先生, 师父, 爹 are VERY OFTEN spoken by MALE bodyguards, assistants, brothers, friends, or sons — DO NOT assume female unless context/voice clearly shows a woman! ' +
-    '3. Male self-identity (本王, 老子, 朕, 为夫) -> "m"; Female self-identity (臣妾, 本宫, 小女子, 老娘) -> "f". ' +
-    '4. Strongly use the measured vocal pitch hint "v" (male_voice_* -> "m", female_voice_* -> "f") when speaker gender is not obvious from words alone. ' +
-    'Return ONLY a valid JSON array with exact length and indices: [{"i":0,"g":"m"|"f","km":"..."}]';
+  const fastSystemPrompt = 'You are an expert Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
+    'Translate EVERY line in "translate_lines" completely into natural spoken Khmer ONLY (ZERO Chinese/English/CJK characters in "km", natural Khmer word spacing). ' +
+    'Match Khmer polite words to the speaker ("m" uses បាទ/បង/ខ្ញុំ; "f" uses ចាស/អូន/នាងខ្ញុំ — NEVER give a male speaker "ចាស" or a female speaker "បាទ"). ' +
+    'If input has "prev_context", use it ONLY as preceding scene context to track who just spoke; do NOT include prev_context in your JSON output! ' +
+    'Follow the CHARACTER STORYLINE accurately across every turn and assign a consistent short character tag "c" (e.g. "hero", "heroine", "husband", "wife", "mom", "dad", "boss", "guard", "narrator") and gender "g" ("m" or "f"):\n' +
+    '1. Track who is talking to whom: Q&A back-and-forth dialogue usually alternates speakers ("m" <-> "f" or different characters), while 3rd-person story narration keeps ONE consistent narrator character ("c":"narrator").\n' +
+    '2. Addressing wife (老婆, 娘子, 爱妻) -> "m"; Addressing husband (老公, 夫君, 相公) -> "f".\n' +
+    '3. Titles like 少爷, 公子, 王爷, 陛下, 将军, 大人, 大哥, 兄弟, 老板, 先生, 师父, 爸, 爹, បង are VERY OFTEN spoken by MEN (guards, assistants, brothers, friends, sons) — NEVER assume female unless scene context or vocal pitch clearly shows a woman.\n' +
+    '4. Self-identity: 朕, 本王, 本少爷, 老子, 微臣, 为夫, 我娶你 -> "m"; 臣妾, 本宫, 小女子, 奴婢, 老娘, 我怀孕了, 我嫁给你 -> "f".\n' +
+    '5. Use vocal pitch hint "v": "strong_female_*" / "strong_male_*" is verified clean solo voice; "likely_*" is probable voice; "uncertain_bgm_mix" / "unknown" means background music/noise — rely on storyline context!\n' +
+    'Return ONLY a valid JSON array matching "translate_lines" indices: [{"i":0,"c":"role","g":"m"|"f","km":"..."}]';
 
   const dramaDubContext = 'CHINESE DRAMA DUBBING: Translate 100% into natural spoken Khmer with zero Chinese characters remaining. Prefix EVERY line with [ប្រុស] for male or [ស្រី] for female.';
 
-  function applyTranslatedLine(segIdx, rawKm, explicitG) {
+  function applyTranslatedLine(segIdx, rawKm, explicitG, roleTag) {
     if (segIdx === undefined || !segs[segIdx]) return;
     let rawText = String(rawKm || '').trim().replace(/^(\d+|[០-៩]+)\s*[\.\:\-\)\]\s]\s*/, '').trim();
     const { gender: tagG, cleanText } = extractAiGender(rawText);
@@ -2871,6 +2971,9 @@ async function translateNisay() {
     const semanticGender = inferDramaGender(orig, finalText);
     const aiG = (explicitG === 'f' || explicitG === 'm') ? explicitG : tagG;
 
+    if (roleTag) {
+      segs[segIdx]._role = String(roleTag).trim().toLowerCase().slice(0, 32);
+    }
     if (semanticGender) {
       segs[segIdx].g = semanticGender;
       segs[segIdx]._aiGender = semanticGender;
@@ -2884,16 +2987,23 @@ async function translateNisay() {
 
   async function processBatch(ids) {
     const batchTexts = ids.map(i => segs[i].text);
-    const chatPayload = ids.map((segId, idx) => {
+    const firstId = ids[0] || 0;
+    const prevContext = firstId > 0
+      ? segs.slice(Math.max(0, firstId - 3), firstId).map((ps) => ({
+          t: ps.text,
+          v: buildVoiceHint(ps),
+          known_g: ps._aiGender || ps.g || ''
+        }))
+      : [];
+    const linesPayload = ids.map((segId, idx) => {
       const seg = segs[segId];
       const prevSeg = segId > 0 ? segs[segId - 1] : null;
       const gap = prevSeg ? Number(Math.max(0, seg.t - (prevSeg.e || prevSeg.t)).toFixed(2)) : 0;
-      const hint = seg._sttGender ? (seg._sttGender === 'f' ? 'female_stt' : 'male_stt')
-        : seg.pitch >= 185 ? ('female_voice_' + seg.pitch + 'Hz')
-        : (seg.pitch >= 70 && seg.pitch <= 145) ? ('male_voice_' + seg.pitch + 'Hz')
-        : 'unknown';
-      return { i: idx, t: seg.text, v: hint, gap };
+      return { i: idx, t: seg.text, v: buildVoiceHint(seg), gap };
     });
+    const chatPayload = prevContext.length
+      ? { prev_context: prevContext, translate_lines: linesPayload }
+      : { translate_lines: linesPayload };
 
     const routes = [
       { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 15000 },
@@ -2959,17 +3069,18 @@ async function translateNisay() {
           if (!Array.isArray(parsed) || !parsed.length) throw new Error('Empty JSON array from ' + rt.model);
 
           parsed.forEach((item, pos) => {
-            const idx = (typeof item.i === 'number' && item.i >= 0 && item.i < ids.length) ? item.i : pos;
-            const segIdx = ids[idx];
+            const hasValidIdx = typeof item.i === 'number' && item.i >= 0 && item.i < ids.length;
+            const idx = hasValidIdx ? item.i : (pos < ids.length ? pos : -1);
+            const segIdx = idx >= 0 ? ids[idx] : undefined;
             if (segIdx !== undefined && (item.km || item.text)) {
-              updates.push({ segIdx, rawKm: item.km || item.text, g: item.g });
+              updates.push({ segIdx, rawKm: item.km || item.text, g: item.g, c: item.c || item.s || '' });
             }
           });
         } else {
           const trList = data.translations || [];
           trList.forEach((item, idx) => {
             if (ids[idx] !== undefined && item && item.text) {
-              updates.push({ segIdx: ids[idx], rawKm: item.text, g: null });
+              updates.push({ segIdx: ids[idx], rawKm: item.text, g: null, c: '' });
             }
           });
         }
@@ -3004,7 +3115,7 @@ async function translateNisay() {
     }
 
     if (winner && winner.updates) {
-      winner.updates.forEach(u => applyTranslatedLine(u.segIdx, u.rawKm, u.g));
+      winner.updates.forEach(u => applyTranslatedLine(u.segIdx, u.rawKm, u.g, u.c));
       done += winner.updates.length;
       const pct = 45 + Math.round((Math.min(done, total) / total) * 30);
       setProgress(pct, 'Translating & detecting character genders (' + Math.min(done, total) + '/' + total + ')...', 'NISAY Translating');
