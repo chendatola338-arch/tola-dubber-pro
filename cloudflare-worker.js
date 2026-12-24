@@ -1228,6 +1228,38 @@ async function handleAdminMemberAction(request, env) {
   return json({ ok: true, member: cur });
 }
 
+async function handleVipLookup(request, env) {
+  const kv = getVipKv(env);
+  if (!kv) {
+    return errorResponse(503, "KV_NOT_BOUND", "KV not bound");
+  }
+  const url = new URL(request.url);
+  const rawId = url.searchParams.get("id") || "";
+  const cleanId = String(rawId).trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+  if (!cleanId) return errorResponse(400, "MISSING_ID", "Transaction ID is required");
+
+  const rec = await kv.get("vip:" + cleanId, "json").catch(() => null);
+  const now = Date.now();
+  if (!rec) return errorResponse(404, "NOT_FOUND", "License not found");
+  if (rec.revoked) return errorResponse(403, "REVOKED", "This VIP license has been revoked");
+  if (Number(rec.expiresAt || 0) <= now) return errorResponse(410, "EXPIRED", "This VIP license has expired");
+
+  return json({
+    ok: true,
+    serverNow: now,
+    sub: {
+      active: true,
+      plan: rec.plan || "vip",
+      plan_title: rec.planTitle || "VIP",
+      amount: rec.amount || "0.00",
+      tran_id: rec.id,
+      created_at: Number(rec.createdAt) || now,
+      expires_at: Number(rec.expiresAt),
+      method: rec.method || "ABA_PAYWAY_KHQR"
+    }
+  });
+}
+
 // ../../../.gemini/antigravity/brain/cf2d3203-3520-4742-b236-845637dba62c/scratch/cf-edge-tts/src/index.ts
 async function routeRequest(request, env) {
   const url = new URL(request.url);
@@ -1237,6 +1269,10 @@ async function routeRequest(request, env) {
   }
 
   // Member Sync & Admin Dashboard Endpoints (Cloudflare KV)
+  if (pathname === "/api/vip/lookup") {
+    if (request.method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    return await handleVipLookup(request, env);
+  }
   if (pathname === "/api/vip/sync") {
     if (request.method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
     return await handleVipSync(request, env);

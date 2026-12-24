@@ -1,10 +1,42 @@
 (function () {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  // Register Service Worker for Android Chrome WebAPK installability & offline shell fallback
+  function getActiveVipSub() {
+    try {
+      const raw = localStorage.getItem('tola_dubber_pro_vip');
+      if (!raw) return null;
+      const sub = JSON.parse(raw);
+      if (sub && sub.active && Number(sub.expires_at) > Date.now()) return sub;
+    } catch (_) {}
+    return null;
+  }
+
+  function encodeVipToken(sub) {
+    return btoa(unescape(encodeURIComponent(JSON.stringify(sub))));
+  }
+
+  function syncVipToServiceWorker() {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      const sub = getActiveVipSub();
+      const msg = sub
+        ? { type: 'SAVE_VIP_TOKEN', vipToken: encodeVipToken(sub), expiresAt: sub.expires_at }
+        : { type: 'CLEAR_VIP_TOKEN' };
+      if (navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage(msg);
+      }
+      navigator.serviceWorker.ready.then((reg) => {
+        if (reg && reg.active) reg.active.postMessage(msg);
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  // Register Service Worker for Android Chrome WebAPK installability & dynamic VIP manifest vault
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.register('/sw.js').then(() => {
+        syncVipToServiceWorker();
+      }).catch(() => {});
     });
   }
 
@@ -155,6 +187,7 @@
 
   function showInstallGuideModal() {
     ensureStyles();
+    syncVipToServiceWorker();
     let modal = document.getElementById('pwaGuideModal');
     if (!modal) {
       modal = document.createElement('div');
@@ -165,6 +198,15 @@
       });
       document.body.appendChild(modal);
     }
+
+    const activeVip = getActiveVipSub();
+    const vipDays = activeVip ? Math.max(1, Math.ceil((activeVip.expires_at - Date.now()) / 86400000)) : 0;
+    const vipBadgeHtml = activeVip
+      ? '<div style="margin:0 0 12px;padding:10px 12px;border-radius:12px;background:rgba(0,214,154,0.12);border:1px solid rgba(0,214,154,0.38);font-size:12.5px;line-height:1.5;color:#a7f3d0;">' +
+          '<b>👑 សមាជិកភាព VIP នៅសល់ ' + vipDays + ' ថ្ងៃ</b> ត្រូវបានភ្ជាប់ជាមួយ App រួចរាល់ — ពេលបើក App ថ្មីនឹងចូលប្រើបានភ្លាមដោយមិនបាត់ថ្ងៃទេ!<br>' +
+          '<span style="font-size:11px;opacity:0.85;">លេខប្រតិបត្តិការ៖ <code>' + String(activeVip.tran_id || '') + '</code></span>' +
+        '</div>'
+      : '';
 
     const ios = isIOS();
     const inApp = isInAppBrowser();
@@ -195,9 +237,10 @@
             '<div style="font-size:12px;color:#aab3d0;margin-top:2px;">' + (ios ? 'សម្រាប់ iPhone / iPad (iOS Safari)' : 'សម្រាប់ទូរសព្ទ Android / Desktop') + '</div>' +
           '</div>' +
         '</div>' +
+        vipBadgeHtml +
         '<div class="pwa-guide-steps">' + stepsHtml + '</div>' +
         '<div class="pwa-guide-acts">' +
-          '<button id="pwaCopyUrlBtn" class="pwa-gbtn" type="button">📋 ចម្លង Link</button>' +
+          '<button id="pwaCopyUrlBtn" class="pwa-gbtn" type="button">' + (activeVip ? '📋 ចម្លង Link VIP' : '📋 ចម្លង Link') + '</button>' +
           '<button id="pwaCloseGuideBtn" class="pwa-gbtn prim" type="button">យល់ព្រម</button>' +
         '</div>' +
       '</div>';
@@ -208,7 +251,10 @@
     if (closeBtn) closeBtn.onclick = () => modal.classList.remove('open');
     if (copyBtn) {
       copyBtn.onclick = () => {
-        const url = window.location.origin + '/';
+        const sub = getActiveVipSub();
+        const url = sub
+          ? (window.location.origin + '/?vip_sync=' + encodeURIComponent(encodeVipToken(sub)))
+          : (window.location.origin + '/');
         if (navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
         copyBtn.textContent = '✓ បានចម្លង!';
       };
@@ -216,6 +262,7 @@
   }
 
   async function handleInstallClick() {
+    syncVipToServiceWorker();
     if (deferredPrompt) {
       try {
         deferredPrompt.prompt();

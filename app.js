@@ -3760,20 +3760,103 @@ let _selectedPlan = {
   title: 'កញ្ចប់ ២ ខែ'
 };
 
+function encodeVipToken(sub) {
+  return btoa(unescape(encodeURIComponent(JSON.stringify(sub))));
+}
+
+function decodeVipToken(token) {
+  return JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(token)))));
+}
+
+function syncSwVipVault(sub) {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    const msg = (sub && sub.active && sub.expires_at > Date.now())
+      ? { type: 'SAVE_VIP_TOKEN', vipToken: encodeVipToken(sub), expiresAt: sub.expires_at }
+      : { type: 'CLEAR_VIP_TOKEN' };
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage(msg);
+    }
+    navigator.serviceWorker.ready.then(reg => {
+      if (reg && reg.active) reg.active.postMessage(msg);
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+function persistVipBackup(sub) {
+  if (!sub) return;
+  try { localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(sub)); } catch (_) {}
+  try {
+    const tok = encodeVipToken(sub);
+    document.cookie = 'tola_vip_bkp=' + encodeURIComponent(tok) + '; path=/; max-age=31536000; SameSite=Lax';
+  } catch (_) {}
+  try { _0x13b8('vipSub', sub); } catch (_) {}
+  syncSwVipVault(sub);
+}
+
+function clearVipBackup(revokedId) {
+  try { localStorage.removeItem(VIP_STORAGE_KEY); } catch (_) {}
+  try { document.cookie = 'tola_vip_bkp=; path=/; max-age=0; SameSite=Lax'; } catch (_) {}
+  try { _0x13c9('vipSub'); } catch (_) {}
+  if (revokedId) {
+    try { localStorage.setItem('tola_vip_revoked_id', String(revokedId)); } catch (_) {}
+  }
+  syncSwVipVault(null);
+}
+
+function readVipCookieBackup() {
+  try {
+    const m = document.cookie.match(/(?:^|;\s*)tola_vip_bkp=([^;]+)/);
+    if (!m || !m[1]) return null;
+    const sub = decodeVipToken(m[1]);
+    if (sub && sub.active && sub.expires_at > Date.now()) return sub;
+  } catch (_) {}
+  return null;
+}
+
 function getSubscription() {
   try {
+    let sub = null;
     const raw = localStorage.getItem(VIP_STORAGE_KEY);
-    if (!raw) return null;
-    const sub = JSON.parse(raw);
+    if (raw) {
+      sub = JSON.parse(raw);
+    } else {
+      sub = readVipCookieBackup();
+      if (sub) {
+        localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(sub));
+      }
+    }
     if (sub && sub.active && sub.expires_at > Date.now()) {
+      const revokedId = localStorage.getItem('tola_vip_revoked_id');
+      if (revokedId && sub.tran_id === revokedId) {
+        clearVipBackup();
+        return null;
+      }
       return sub;
     } else if (sub && sub.expires_at && sub.expires_at <= Date.now()) {
       // Subscription has reached 0 days (expired) -> automatically purge
-      localStorage.removeItem(VIP_STORAGE_KEY);
+      clearVipBackup();
       setTimeout(updateVipBadgeUI, 0);
     }
   } catch (_) {}
   return null;
+}
+
+async function restoreVipFromIndexedDb() {
+  if (hasActiveSubscription()) {
+    syncSwVipVault(getSubscription());
+    return;
+  }
+  try {
+    const sub = await _0x13a7('vipSub');
+    if (sub && sub.active && sub.expires_at > Date.now()) {
+      const revokedId = localStorage.getItem('tola_vip_revoked_id');
+      if (revokedId && sub.tran_id === revokedId) return;
+      persistVipBackup(sub);
+      updateVipBadgeUI();
+      syncVipMemberState(true);
+    }
+  } catch (_) {}
 }
 
 function hasActiveSubscription() {
@@ -3847,7 +3930,7 @@ function syncVipMemberState(force = false) {
       } catch (_) {}
 
       if (data.revoked && sub) {
-        localStorage.removeItem(VIP_STORAGE_KEY);
+        clearVipBackup(sub.tran_id);
         updateVipBadgeUI();
         toast('⚠ សមាជិកភាព VIP ត្រូវបានបិទដោយ Admin');
       } else if (data.overrideSub && data.overrideSub.id) {
@@ -3865,11 +3948,11 @@ function syncVipMemberState(force = false) {
             expires_at: Number(srv.expiresAt),
             method: srv.method || cur.method || 'ADMIN_GRANT'
           });
-          localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(updated));
+          persistVipBackup(updated);
           try { localStorage.setItem('tola_vip_last_sig', updated.tran_id + '|' + updated.expires_at); } catch (_) {}
           updateVipBadgeUI();
         } else if (sub) {
-          localStorage.removeItem(VIP_STORAGE_KEY);
+          clearVipBackup();
           updateVipBadgeUI();
         }
       }
@@ -3893,7 +3976,8 @@ function saveSubscription(planId, title, amount, months, tranId, method) {
     expires_at: expiresAt,
     method: method || 'ABA_PAYWAY_KHQR'
   };
-  localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(sub));
+  try { localStorage.removeItem('tola_vip_revoked_id'); } catch (_) {}
+  persistVipBackup(sub);
   updateVipBadgeUI();
   syncVipMemberState(true);
   return sub;
@@ -4217,78 +4301,82 @@ async function startPaywayCheckout(plan) {
   }
 }
 
-function handleVipCodeActivation(code) {
+function finishVipActivation(msg, logMsg) {
+  try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
+  closePaywallModal();
+  try { confetti(); } catch (_) {}
+  toast(msg);
+  if (logMsg) log(logMsg);
+  if (_pendingVipSuccessCallback) {
+    const cb = _pendingVipSuccessCallback;
+    _pendingVipSuccessCallback = null;
+    cb();
+  }
+}
+
+async function handleVipCodeActivation(code) {
   if (!code) {
-    toast('សូមបញ្ចូល VIP Code');
+    toast('សូមបញ្ចូល VIP Code ឬ លេខ TOLA_...');
     return;
   }
-  const clean = code.trim().toUpperCase();
+  const rawTrim = code.trim();
+  const clean = rawTrim.toUpperCase();
   const validMasterCodes = ['TOLA-VIP-PRO', 'CHENDATOLA', 'TOLA168', 'VIP2026', 'ADMIN-TOLA'];
-  
+
   if (validMasterCodes.includes(clean)) {
     saveSubscription('master_vip_1yr', 'Master VIP Pass (១ ឆ្នាំ)', '0.00', 12, 'MASTER_' + Date.now(), 'VIP_CODE');
-    try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
-    closePaywallModal();
-    try { confetti(); } catch (_) {}
-    toast('✓ VIP Master Code ជោគជ័យ! អ្នកអាចប្រើប្រាស់មុខងារបកប្រែបាន ១ ឆ្នាំពេញ');
-    log('✓ VIP Master Code Activated: ' + clean);
-    if (_pendingVipSuccessCallback) {
-      const cb = _pendingVipSuccessCallback;
-      _pendingVipSuccessCallback = null;
-      cb();
-    }
+    finishVipActivation('✓ VIP Master Code ជោគជ័យ! អ្នកអាចប្រើប្រាស់មុខងារបកប្រែបាន ១ ឆ្នាំពេញ', '✓ VIP Master Code Activated: ' + clean);
     return;
   }
 
   // Plan 2 months ($8.99)
   if (clean === 'VIP899' || clean === '899' || clean === 'VIP-899' || clean === 'PLAN899') {
     saveSubscription('2_months', 'កញ្ចប់ ២ ខែ ($8.99)', '8.99', 2, 'PROMO_899_' + Date.now(), 'VIP_PROMO');
-    try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
-    closePaywallModal();
-    try { confetti(); } catch (_) {}
-    toast('🎉 ជោគជ័យ! សមាជិកភាព VIP កញ្ចប់ ២ ខែ ត្រូវបានបើកដំណើរការ');
-    log('✓ VIP 2-Month Code Activated: ' + clean);
-    if (_pendingVipSuccessCallback) {
-      const cb = _pendingVipSuccessCallback;
-      _pendingVipSuccessCallback = null;
-      cb();
-    }
+    finishVipActivation('🎉 ជោគជ័យ! សមាជិកភាព VIP កញ្ចប់ ២ ខែ ត្រូវបានបើកដំណើរការ', '✓ VIP 2-Month Code Activated: ' + clean);
     return;
   }
 
   // Plan 1 month ($6.00)
   if (clean === 'VIP600' || clean === '600' || clean === 'VIP-600' || clean === 'VIP6') {
     saveSubscription('1_month', 'កញ្ចប់ ១ ខែ ($6.00)', '6.00', 1, 'PROMO_600_' + Date.now(), 'VIP_PROMO');
-    try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
-    closePaywallModal();
-    try { confetti(); } catch (_) {}
-    toast('🎉 ជោគជ័យ! សមាជិកភាព VIP កញ្ចប់ ១ ខែ ត្រូវបានបើកដំណើរការ');
-    log('✓ VIP 1-Month Code Activated: ' + clean);
-    if (_pendingVipSuccessCallback) {
-      const cb = _pendingVipSuccessCallback;
-      _pendingVipSuccessCallback = null;
-      cb();
-    }
+    finishVipActivation('🎉 ជោគជ័យ! សមាជិកភាព VIP កញ្ចប់ ១ ខែ ត្រូវបានបើកដំណើរការ', '✓ VIP 1-Month Code Activated: ' + clean);
     return;
   }
 
   // Plan 3 months ($11.99)
   if (clean === 'VIP1199' || clean === '1199' || clean === 'VIP-1199' || clean === 'VIP1499' || clean === '1499' || clean === 'VIP-1499') {
     saveSubscription('3_months', 'កញ្ចប់ ៣ ខែ ($11.99)', '11.99', 3, 'PROMO_1199_' + Date.now(), 'VIP_PROMO');
-    try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
-    closePaywallModal();
-    try { confetti(); } catch (_) {}
-    toast('🎉 ជោគជ័យ! សមាជិកភាព VIP កញ្ចប់ ៣ ខែ ត្រូវបានបើកដំណើរការ');
-    log('✓ VIP 3-Month Code Activated: ' + clean);
-    if (_pendingVipSuccessCallback) {
-      const cb = _pendingVipSuccessCallback;
-      _pendingVipSuccessCallback = null;
-      cb();
-    }
+    finishVipActivation('🎉 ជោគជ័យ! សមាជិកភាព VIP កញ្ចប់ ៣ ខែ ត្រូវបានបើកដំណើរការ', '✓ VIP 3-Month Code Activated: ' + clean);
     return;
   }
 
-  toast('✕ VIP Code មិនត្រឹមត្រូវទេ សូមពិនិត្យម្តងទៀត');
+  // Lookup existing paid VIP license by Transaction ID (e.g. TOLA_..., PROMO_..., ADMIN_...)
+  if (/^(TOLA|PROMO|ADMIN|MASTER)_[A-Z0-9_-]{4,}$/i.test(rawTrim)) {
+    try {
+      toast('🔄 កំពុងស្វែងរកសមាជិកភាព VIP តាមលេខប្រតិបត្តិការ...');
+      const resp = await fetch(getPaywayApiBase() + '/api/vip/lookup?id=' + encodeURIComponent(rawTrim));
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data && data.ok && data.sub && Number(data.sub.expires_at) > Date.now()) {
+        try { localStorage.removeItem('tola_vip_revoked_id'); } catch (_) {}
+        persistVipBackup(data.sub);
+        updateVipBadgeUI();
+        syncVipMemberState(true);
+        const daysLeft = Math.max(1, Math.ceil((data.sub.expires_at - Date.now()) / 86400000));
+        finishVipActivation(`🎉 ស្តារ VIP ជោគជ័យ! នៅសល់ ${daysLeft} ថ្ងៃ`, '✓ VIP Restored by ID: ' + rawTrim);
+        return;
+      }
+      if (resp.status === 410) {
+        toast('⚠ សមាជិកភាព VIP នេះបានផុតកំណត់ហើយ');
+        return;
+      }
+      if (resp.status === 403) {
+        toast('⚠ សមាជិកភាព VIP នេះត្រូវបានបិទសិទ្ធិដោយ Admin');
+        return;
+      }
+    } catch (_) {}
+  }
+
+  toast('✕ VIP Code ឬ លេខប្រតិបត្តិការមិនត្រឹមត្រូវទេ សូមពិនិត្យម្តងទៀត');
 }
 
 function checkUrlPaymentCallback() {
@@ -4297,18 +4385,27 @@ function checkUrlPaymentCallback() {
     const vipSync = params.get('vip_sync');
     if (vipSync) {
       try {
-        const subData = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(vipSync)))));
-        if (subData && subData.expires_at && subData.expires_at > Date.now()) {
-          localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(subData));
-          updateVipBadgeUI();
-          try { confetti(); } catch (_) {}
-          toast(`🎉 សមាជិកភាព VIP (${subData.plan_title || ''}) ត្រូវបាន Sync ជោគជ័យ!`);
+        const subData = decodeVipToken(vipSync);
+        const revokedId = localStorage.getItem('tola_vip_revoked_id');
+        if (subData && subData.expires_at && subData.expires_at > Date.now() && (!revokedId || subData.tran_id !== revokedId)) {
+          const cur = getSubscription();
+          const shouldWrite = !cur || cur.tran_id !== subData.tran_id || Number(subData.expires_at) > Number(cur.expires_at);
+          if (shouldWrite) {
+            persistVipBackup(subData);
+            updateVipBadgeUI();
+            try { confetti(); } catch (_) {}
+            toast(`🎉 សមាជិកភាព VIP (${subData.plan_title || ''}) ត្រូវបាន Sync ជោគជ័យ!`);
+          } else {
+            syncSwVipVault(cur);
+          }
+          syncVipMemberState(true);
           window.history.replaceState({}, document.title, window.location.pathname);
           return;
         }
       } catch (e) {
         console.error('VIP sync error:', e);
       }
+      window.history.replaceState({}, document.title, window.location.pathname);
     }
 
     const vipCode = params.get('vip_code');
@@ -4568,7 +4665,8 @@ function updateAdminUI() {
 }
 
 function resetVipSubscriptionForAdmin() {
-  localStorage.removeItem(VIP_STORAGE_KEY);
+  clearVipBackup();
+  try { localStorage.removeItem('tola_vip_revoked_id'); } catch (_) {}
   try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
   _activeTranId = null;
   stopPaymentPollingLoop();
@@ -4630,6 +4728,7 @@ window.addEventListener('keydown', e => {
 updateVipBadgeUI();
 updateAdminUI();
 checkUrlPaymentCallback();
+restoreVipFromIndexedDb();
 setTimeout(() => syncVipMemberState(false), 1200);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') syncVipMemberState(false);
