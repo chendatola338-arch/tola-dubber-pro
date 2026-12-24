@@ -185,21 +185,45 @@
     btn.style.display = 'inline-flex';
   }
 
+  function closeGuideModal() {
+    const modal = document.getElementById('pwaGuideModal');
+    if (modal) modal.classList.remove('open');
+    try {
+      if (window.location.search.includes('vip_sync=') || window.location.search.includes('open_install=')) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch (_) {}
+  }
+
   function showInstallGuideModal() {
     ensureStyles();
     syncVipToServiceWorker();
+    const activeVip = getActiveVipSub();
+    if (activeVip && !window.__pwaManifestHasVip && !/github\.io$/i.test(location.hostname)) {
+      try {
+        window.location.replace('/?open_install=1');
+        return;
+      } catch (_) {}
+    }
+
     let modal = document.getElementById('pwaGuideModal');
     if (!modal) {
       modal = document.createElement('div');
       modal.id = 'pwaGuideModal';
       modal.className = 'pwa-guide-bg';
       modal.addEventListener('click', (e) => {
-        if (e.target === modal) modal.classList.remove('open');
+        if (e.target === modal) closeGuideModal();
       });
       document.body.appendChild(modal);
     }
 
-    const activeVip = getActiveVipSub();
+    // Temporarily put ?vip_sync= in address bar while install guide is open so even browsers bookmarking URL preserve VIP
+    if (activeVip && !isStandalone()) {
+      try {
+        const tok = encodeVipToken(activeVip);
+        window.history.replaceState({}, document.title, '/?vip_sync=' + encodeURIComponent(tok));
+      } catch (_) {}
+    }
     const vipDays = activeVip ? Math.max(1, Math.ceil((activeVip.expires_at - Date.now()) / 86400000)) : 0;
     const vipBadgeHtml = activeVip
       ? '<div style="margin:0 0 12px;padding:10px 12px;border-radius:12px;background:rgba(0,214,154,0.12);border:1px solid rgba(0,214,154,0.38);font-size:12.5px;line-height:1.5;color:#a7f3d0;">' +
@@ -248,7 +272,7 @@
     modal.classList.add('open');
     const closeBtn = document.getElementById('pwaCloseGuideBtn');
     const copyBtn = document.getElementById('pwaCopyUrlBtn');
-    if (closeBtn) closeBtn.onclick = () => modal.classList.remove('open');
+    if (closeBtn) closeBtn.onclick = closeGuideModal;
     if (copyBtn) {
       copyBtn.onclick = () => {
         const sub = getActiveVipSub();
@@ -296,6 +320,13 @@
       btn.addEventListener('click', handleInstallClick);
       updateInstallButtonState();
     }
+    try {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get('open_install') === '1') {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        showInstallGuideModal();
+      }
+    } catch (_) {}
   }
 
   if (document.readyState === 'loading') {

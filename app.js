@@ -3783,6 +3783,18 @@ function syncSwVipVault(sub) {
   } catch (_) {}
 }
 
+function updateManifestLinkForVip(sub) {
+  try {
+    const link = document.getElementById('pwaManifestLink');
+    if (!link) return;
+    if (sub && sub.active && sub.expires_at > Date.now() && !/github\.io$/i.test(location.hostname)) {
+      link.href = '/api/manifest?vip_sync=' + encodeURIComponent(encodeVipToken(sub));
+    } else {
+      link.href = '/manifest.webmanifest';
+    }
+  } catch (_) {}
+}
+
 function persistVipBackup(sub) {
   if (!sub) return;
   try { localStorage.setItem(VIP_STORAGE_KEY, JSON.stringify(sub)); } catch (_) {}
@@ -3791,6 +3803,7 @@ function persistVipBackup(sub) {
     document.cookie = 'tola_vip_bkp=' + encodeURIComponent(tok) + '; path=/; max-age=31536000; SameSite=Lax';
   } catch (_) {}
   try { _0x13b8('vipSub', sub); } catch (_) {}
+  updateManifestLinkForVip(sub);
   syncSwVipVault(sub);
 }
 
@@ -3801,6 +3814,7 @@ function clearVipBackup(revokedId) {
   if (revokedId) {
     try { localStorage.setItem('tola_vip_revoked_id', String(revokedId)); } catch (_) {}
   }
+  updateManifestLinkForVip(null);
   syncSwVipVault(null);
 }
 

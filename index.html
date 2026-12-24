@@ -9,9 +9,30 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="TOLA Dubber" />
-  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <script>
+    (function () {
+      var href = '/manifest.webmanifest';
+      window.__pwaManifestHasVip = false;
+      try {
+        var raw = localStorage.getItem('tola_dubber_pro_vip');
+        if (raw && /^https?:$/.test(location.protocol) && !/github\.io$/i.test(location.hostname)) {
+          var sub = JSON.parse(raw);
+          if (sub && sub.active && Number(sub.expires_at) > Date.now()) {
+            var tok = btoa(unescape(encodeURIComponent(JSON.stringify(sub))));
+            href = '/api/manifest?vip_sync=' + encodeURIComponent(tok);
+            window.__pwaManifestHasVip = true;
+          }
+        }
+      } catch (_) {}
+      var link = document.createElement('link');
+      link.id = 'pwaManifestLink';
+      link.rel = 'manifest';
+      link.href = href;
+      document.head.appendChild(link);
+    })();
+  </script>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
@@ -1142,9 +1163,9 @@ Hello everyone, welcome back.">
 
   <div class="toast" id="toast">
   </div>
-  <script src="app.js?v=pwa_license_v75"></script>
+  <script src="app.js?v=pwa_license_v76"></script>
   <script src="festive-snow.js?v=1" defer></script>
-  <script src="pwa-install.js?v=3" defer></script>
+  <script src="pwa-install.js?v=4" defer></script>
   <script>
     (function () {
       const vol = document.getElementById('vol');
