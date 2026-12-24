@@ -341,6 +341,17 @@ h1 {
 }
 
 /* Studio Mic + Headphones Hero Visual */
+.hero-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+  width: 100%;
+  max-width: 245px;
+}
+
 .hero-art {
   position: relative;
   display: grid;
@@ -1675,6 +1686,7 @@ label.f { display: block; font-size: 12px; color: var(--mute); margin: 14px 0 6p
   .eyebrow { padding: 4px 10px; font-size: 9.5px; letter-spacing: 0.08em; }
   .hero h2 { font-size: clamp(23px, 6.8vw, 32px); margin: 10px 0 8px; }
   .hero p { font-size: 12.5px; line-height: 1.45; }
+  .hero-side { max-width: 145px; gap: 4px; }
   .hero-art { max-width: 145px; }
 
   .chips {

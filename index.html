@@ -23,7 +23,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=Space+Grotesk:wght@500;600;700&amp;family=Noto+Sans+Khmer:wght@400;600;700&amp;display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=neon_saas_v2" />
+  <link rel="stylesheet" href="style.css?v=neon_saas_v3" />
 </head>
 
 <body>
@@ -92,7 +92,9 @@
             Transcribe, translate and voice-over in one click — right in your browser. Your video never leaves your device.
           </p>
         </div>
-        <div class="hero-art" aria-hidden="true">
+        <div class="hero-side">
+          <button id="pwaInstallBtn" type="button" class="pwa-chip-btn">📲 <span>តំឡើង App</span></button>
+          <div class="hero-art" aria-hidden="true">
           <div class="hero-glow"></div>
           <div class="hero-waves">
             <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
@@ -167,6 +169,7 @@
               <ellipse cx="170" cy="117" rx="7" ry="16" stroke="#00E5FF" stroke-width="1.6" opacity="0.9"/>
             </g>
           </svg>
+          </div>
         </div>
       </div>
       <div class="chips">
@@ -174,7 +177,6 @@
         <span><i class="chip-ico" aria-hidden="true">🛡️</i><b>Natural Khmer voices</b></span>
         <span><i class="chip-ico" aria-hidden="true">💎</i><b>100% private</b></span>
         <span><i class="chip-ico" aria-hidden="true">🚀</i><b>Frame-accurate export</b></span>
-        <button id="pwaInstallBtn" type="button" class="pwa-chip-btn">📲 <b>តំឡើង App (iPhone / Android)</b></button>
       </div>
     </section>
     <div class="layout">
@@ -1142,7 +1144,7 @@ Hello everyone, welcome back.">
   </div>
   <script src="app.js?v=story_gender_v74"></script>
   <script src="festive-snow.js?v=1" defer></script>
-  <script src="pwa-install.js?v=1" defer></script>
+  <script src="pwa-install.js?v=2" defer></script>
   <script>
     (function () {
       const vol = document.getElementById('vol');

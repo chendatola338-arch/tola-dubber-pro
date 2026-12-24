@@ -26,18 +26,26 @@
         appearance: none;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        justify-content: center;
+        gap: 5px;
         padding: 6px 13px;
         border-radius: 999px;
         border: 1px solid rgba(0, 229, 255, 0.45);
-        background: linear-gradient(135deg, rgba(139, 43, 255, 0.24), rgba(0, 207, 255, 0.18));
+        background: linear-gradient(135deg, rgba(139, 43, 255, 0.28), rgba(0, 207, 255, 0.2));
         color: #ffffff;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 700;
         font-family: inherit;
+        white-space: nowrap;
         cursor: pointer;
-        box-shadow: 0 4px 16px rgba(0, 207, 255, 0.16);
+        box-shadow: 0 4px 16px rgba(0, 207, 255, 0.18);
         transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      @media (max-width: 720px) {
+        .pwa-chip-btn {
+          padding: 4px 10px;
+          font-size: 10.5px;
+        }
       }
       .pwa-chip-btn:hover {
         transform: translateY(-1px);
