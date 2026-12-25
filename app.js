@@ -228,10 +228,15 @@ if ($('vol')) $('vol').value = '65';
 } catch (_) { }
 document.querySelectorAll('[data-save]').forEach(el => { const k = 'kd_' + el.id, c = el.type === 'checkbox'; try { const x = localStorage.getItem(k); if (x !== null) c ? el.checked = x === '1' : el.value = x } catch (_) { } el.addEventListener('input', () => { try { localStorage.setItem(k, c ? (el.checked ? '1' : '0') : el.value) } catch (_) { } }) });
 // Auto-migrate all users from old expired NISAY keys to active fresh key
-const NEW_NISAY_KEY = 'nisay-int-shop-2b8a3c08ced449fe98aca2c47cfdc6cc';
+const NEW_NISAY_KEY = 'nisay-int-shop-3c875a573cc341a0a5776a4f7bc5ddf6';
+const OLD_NISAY_KEYS = [
+  'nisay-int-shop-0d71b16d46264a65bd38b8c298cc09c7',
+  'nisay-int-shop-a3eed6bbf1564ee2b2cdaff179f9178a',
+  'nisay-int-shop-2b8a3c08ced449fe98aca2c47cfdc6cc'
+];
 try {
   const currentSaved = localStorage.getItem('kd_nisayKey');
-  if (!currentSaved || currentSaved === 'nisay-int-shop-0d71b16d46264a65bd38b8c298cc09c7' || currentSaved === 'nisay-int-shop-a3eed6bbf1564ee2b2cdaff179f9178a') {
+  if (!currentSaved || OLD_NISAY_KEYS.includes(currentSaved)) {
     localStorage.setItem('kd_nisayKey', NEW_NISAY_KEY);
     if ($('nisayKey')) $('nisayKey').value = NEW_NISAY_KEY;
   }
@@ -2248,8 +2253,8 @@ requestAnimationFrame(resize);
 function getNisayKey() {
   const el = $('nisayKey');
   let k = el ? el.value.trim() : '';
-  if (!k || k === 'nisay-int-shop-0d71b16d46264a65bd38b8c298cc09c7' || k === 'nisay-int-shop-a3eed6bbf1564ee2b2cdaff179f9178a') {
-    k = 'nisay-int-shop-2b8a3c08ced449fe98aca2c47cfdc6cc';
+  if (!k || OLD_NISAY_KEYS.includes(k)) {
+    k = NEW_NISAY_KEY;
     if (el) el.value = k;
     try { localStorage.setItem('kd_nisayKey', k); } catch (_) {}
   }
