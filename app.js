@@ -4195,6 +4195,44 @@ function syncVipMemberState(force = false) {
     });
 }
 
+let _livePingTimer = null;
+function sendLivePresencePing(leaving = false) {
+  try {
+    const apiBase = getPaywayApiBase();
+    const url = apiBase + '/api/vip/ping';
+    const sub = getSubscription();
+    const payload = JSON.stringify({
+      deviceId: getOrCreateDeviceId(),
+      leave: !!leaving,
+      isVip: !!sub,
+      vipId: sub ? sub.tran_id : '',
+      plan: sub ? sub.plan : '',
+      device: getDeviceLabel()
+    });
+    if (leaving && navigator.sendBeacon) {
+      const blob = new Blob([payload], { type: 'text/plain;charset=UTF-8' });
+      navigator.sendBeacon(url, blob);
+      return;
+    }
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: !!leaving
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+function startLivePresenceHeartbeat() {
+  if (_livePingTimer) return;
+  if (document.visibilityState !== 'hidden') sendLivePresencePing(false);
+  _livePingTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      sendLivePresencePing(false);
+    }
+  }, 2500);
+}
+
 function saveSubscription(planId, title, amount, months, tranId, method) {
   const expiresAt = Date.now() + (months * 30 * 24 * 60 * 60 * 1000);
   const sub = {
@@ -4964,10 +5002,19 @@ updateVipBadgeUI();
 updateAdminUI();
 checkUrlPaymentCallback();
 restoreVipFromIndexedDb();
-setTimeout(() => syncVipMemberState(false), 1200);
+setTimeout(() => {
+  syncVipMemberState(false);
+  startLivePresenceHeartbeat();
+}, 1200);
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncVipMemberState(false);
+  if (document.visibilityState === 'visible') {
+    syncVipMemberState(false);
+    sendLivePresencePing(false);
+  } else {
+    sendLivePresencePing(true);
+  }
 });
+window.addEventListener('pagehide', () => sendLivePresencePing(true));
 
 // If not VIP and has pending payment, auto-resume background polling loop immediately
 if (!hasActiveSubscription() && localStorage.getItem(PENDING_PAYMENT_KEY)) {

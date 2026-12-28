@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tola-dubber-shell-v22';
+const CACHE_NAME = 'tola-dubber-shell-v23';
 const VIP_VAULT_CACHE = 'tola-dubber-vip-vault';
 const VIP_VAULT_KEY = '/_vip_vault.json';
 const SHELL_ASSETS = [

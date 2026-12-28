@@ -439,9 +439,9 @@
     <main id="dashView" style="display:none;">
       <section class="stats">
         <div class="glass stat">
-          <div class="lbl">🟢 កំពុងប្រើឥឡូវ (១៥ នាទី)</div>
+          <div class="lbl">🟢 កំពុងប្រើឥឡូវ (៥ វិនាទី)</div>
           <div id="stOnline" class="val green">0</div>
-          <div class="sub">អ្នកកំពុងបើកវេបសាយឥឡូវ</div>
+          <div class="sub">អ្នកកំពុងបើកវេបសាយឥឡូវ (Live 5s)</div>
         </div>
         <div class="glass stat">
           <div class="lbl">🌐 អ្នកប្រើសរុប (មិនផុតកំណត់)</div>
@@ -899,8 +899,15 @@
       } catch (_) {}
 
       refreshTimer = setInterval(() => {
-        if (adminPass && $('dashView').style.display === 'block') loadMembers(true);
-      }, 30000);
+        if (adminPass && $('dashView').style.display === 'block' && document.visibilityState !== 'hidden') {
+          loadMembers(true);
+        }
+      }, 5000);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && adminPass && $('dashView').style.display === 'block') {
+          loadMembers(true);
+        }
+      });
     })();
   </script>
   <script src="pwa-install.js?v=3" defer></script>

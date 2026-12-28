@@ -854,6 +854,32 @@ async function handleVoices() {
 
 // --- Security Helpers (Origin Guard, Rate Limiting, Constant-Time Auth, Anti-Brute-Force) ---
 var SEC_RATE_BUCKETS = new Map();
+var LIVE_PRESENCE_MAP = new Map();
+var LIVE_WINDOW_MS = 5000;
+
+function pruneAndRecordPresence(deviceId, info, leave = false) {
+  const now = Date.now();
+  for (const [k, v] of LIVE_PRESENCE_MAP) {
+    if (!v || (now - v.lastPing) > LIVE_WINDOW_MS) {
+      LIVE_PRESENCE_MAP.delete(k);
+    }
+  }
+  const cleanDev = String(deviceId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+  if (!cleanDev) return now;
+  if (leave) {
+    LIVE_PRESENCE_MAP.delete(cleanDev);
+    return now;
+  }
+  LIVE_PRESENCE_MAP.set(cleanDev, {
+    deviceId: cleanDev,
+    isVip: !!(info && info.isVip),
+    vipId: String((info && info.vipId) || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80),
+    plan: String((info && info.plan) || "").slice(0, 40),
+    device: String((info && info.device) || "Browser").slice(0, 80),
+    lastPing: now
+  });
+  return now;
+}
 
 function getClientIp(request) {
   return (request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim().slice(0, 64);
@@ -1065,6 +1091,7 @@ async function handleVipSync(request, env) {
   }
 
   if (deviceId) {
+    pruneAndRecordPresence(deviceId, { isVip: isVipActive, vipId, plan, device }, false);
     const seenKey = "seen:" + deviceId;
     const seenMeta = {
       deviceId,
@@ -1143,17 +1170,32 @@ async function handleAdminMembers(request, env) {
     }
   }
 
+  const liveIds = new Set();
+  for (const [k, v] of LIVE_PRESENCE_MAP) {
+    if (!v || (now - v.lastPing) > LIVE_WINDOW_MS) {
+      LIVE_PRESENCE_MAP.delete(k);
+    } else {
+      liveIds.add(k);
+    }
+  }
+  onlineNow = liveIds.size;
+
   for (const s of seenRaw) {
     if (s.deviceId) {
       allTimeDevices.add(s.deviceId);
       if (!expiredOnlyDeviceIds.has(s.deviceId)) nonExpiredUsersSet.add(s.deviceId);
     }
     const lastSeen = Number(s.lastSeen || 0);
-    const isOnline = (now - lastSeen) <= 15 * 60 * 1000;
-    if (isOnline) onlineNow++;
+    const liveEntry = s.deviceId ? LIVE_PRESENCE_MAP.get(s.deviceId) : null;
+    const isOnline = !!(liveEntry && (now - liveEntry.lastPing) <= LIVE_WINDOW_MS) || ((now - lastSeen) <= LIVE_WINDOW_MS);
+    if (isOnline && s.deviceId && !liveIds.has(s.deviceId)) {
+      liveIds.add(s.deviceId);
+      onlineNow++;
+    }
+    const effectiveSeen = liveEntry ? Math.max(lastSeen, liveEntry.lastPing) : lastSeen;
     if (s.vipId) {
       const prev = seenByVipId.get(s.vipId) || 0;
-      if (lastSeen > prev) seenByVipId.set(s.vipId, lastSeen);
+      if (effectiveSeen > prev) seenByVipId.set(s.vipId, effectiveSeen);
     }
     recentDevices.push({
       deviceId: s.deviceId || "",
@@ -1161,10 +1203,25 @@ async function handleAdminMembers(request, env) {
       vipId: s.vipId || "",
       plan: s.plan || "",
       expiresAt: Number(s.expiresAt || 0),
-      lastSeen,
+      lastSeen: effectiveSeen,
       isOnline,
       device: s.device || "Unknown"
     });
+  }
+
+  for (const [devId, liveRec] of LIVE_PRESENCE_MAP) {
+    if (!recentDevices.some((d) => d.deviceId === devId)) {
+      recentDevices.push({
+        deviceId: devId,
+        isVip: !!liveRec.isVip,
+        vipId: liveRec.vipId || "",
+        plan: liveRec.plan || "",
+        expiresAt: 0,
+        lastSeen: liveRec.lastPing,
+        isOnline: true,
+        device: liveRec.device || "Browser"
+      });
+    }
   }
 
   let activeVipCount = 0;
@@ -1179,8 +1236,9 @@ async function handleAdminMembers(request, env) {
   for (const m of vipRaw) {
     allTimeDevices.add(m.deviceId || ("vip_only:" + m.id));
     const exp = Number(m.expiresAt || 0);
-    const seen = Math.max(Number(m.lastSeen || 0), seenByVipId.get(m.id) || 0);
-    const isOnline = (now - seen) <= 15 * 60 * 1000;
+    const liveVipRec = m.deviceId ? LIVE_PRESENCE_MAP.get(m.deviceId) : null;
+    const seen = Math.max(Number(m.lastSeen || 0), seenByVipId.get(m.id) || 0, liveVipRec ? liveVipRec.lastPing : 0);
+    const isOnline = (now - seen) <= LIVE_WINDOW_MS;
     const msLeft = exp - now;
     const daysLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 86400000)) : 0;
     const hoursLeft = msLeft > 0 ? Math.max(1, Math.ceil(msLeft / 3600000)) : 0;
@@ -1364,6 +1422,18 @@ async function handleVipLookup(request, env) {
   });
 }
 
+async function handleVipPing(request) {
+  let body = null;
+  try {
+    const raw = await request.text();
+    if (raw) body = JSON.parse(raw);
+  } catch {
+    return errorResponse(400, "INVALID_JSON", "Invalid ping payload");
+  }
+  const now = pruneAndRecordPresence(body?.deviceId, body, !!body?.leave);
+  return json({ ok: true, liveWindowMs: LIVE_WINDOW_MS, onlineNow: LIVE_PRESENCE_MAP.size, serverNow: now });
+}
+
 // ../../../.gemini/antigravity/brain/cf2d3203-3520-4742-b236-845637dba62c/scratch/cf-edge-tts/src/index.ts
 async function routeRequest(request, env) {
   const url = new URL(request.url);
@@ -1379,6 +1449,13 @@ async function routeRequest(request, env) {
   const isProtectedBrowserRoute = pathname.startsWith("/api/") || pathname.startsWith("/nisay/") || pathname === "/tts";
   if (isProtectedBrowserRoute && !isAllowedBrowserOrigin(request)) {
     return errorResponse(403, "FORBIDDEN_ORIGIN", "Cross-origin access is restricted.");
+  }
+
+  // Real-time 5-second live presence heartbeat (zero KV write cost)
+  if (pathname === "/api/vip/ping") {
+    if (request.method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!checkRateLimit("vip_ping", clientIp, 120, 60000)) return errorResponse(429, "RATE_LIMITED", "Too many ping requests.");
+    return await handleVipPing(request);
   }
 
   // Member Sync & Admin Dashboard Endpoints (Cloudflare KV)
