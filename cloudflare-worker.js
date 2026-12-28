@@ -1314,7 +1314,7 @@ async function routeRequest(request, env) {
         headers: {
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-          "Access-Control-Allow-Headers": "*"
+          "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-Id, Accept, *"
         }
       });
     }
@@ -1339,7 +1339,7 @@ async function routeRequest(request, env) {
       const respHeaders = new Headers(resp.headers);
       respHeaders.set("Access-Control-Allow-Origin", "*");
       respHeaders.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-      respHeaders.set("Access-Control-Allow-Headers", "*");
+      respHeaders.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, Accept, *");
       return new Response(resp.body, {
         status: resp.status,
         statusText: resp.statusText,

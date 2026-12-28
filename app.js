@@ -2489,7 +2489,8 @@ async function listenNisay(resumed) {
 
   const makeSttRequestId = () => 'transcribe-' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : (Date.now() + '-' + Math.random().toString(36).slice(2, 10)));
   const proxySttUrl = 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey);
-  const directSttUrl = 'https://api.nisay.store/v1/audio/transcriptions';
+  const directSttUrl = 'https://api.nisay.store/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey);
+  let preferredSttRoute = 'direct';
 
   // Strict One-Way Fallback Chain per NISAY Transcribe v5.5:
   // nisay-transcribe NEVER falls back to gemini-4-helium-stt; gemini-4-helium-stt can failback to nisay-transcribe.
@@ -2568,7 +2569,6 @@ async function listenNisay(resumed) {
       const modelId = sttModelChain[mIdx];
       // Keep the SAME X-Request-Id across same-model retries so resumable 503 jobs continue cleanly!
       const requestId = makeSttRequestId();
-      const timeoutMs = modelId === 'gemini-4-helium-stt' ? 220000 : 180000;
       const maxAttempts = modelId === 'nisay-transcribe' ? 4 : (mIdx === 0 ? 2 : 1);
 
       if (mIdx > 0) {
@@ -2576,20 +2576,29 @@ async function listenNisay(resumed) {
       }
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const useProxy = attempt === 0
+          ? (preferredSttRoute === 'proxy')
+          : (attempt % 2 === 1 ? preferredSttRoute !== 'proxy' : preferredSttRoute === 'proxy');
+        const targetUrl = useProxy ? proxySttUrl : directSttUrl;
+        // Abort hung sockets well before iOS Safari / Cloudflare's 100s edge timeout ('Load failed')
+        const timeoutMs = modelId === 'gemini-4-helium-stt'
+          ? (useProxy ? 92000 : 180000)
+          : (attempt === 0 ? 35000 : 50000);
+        const attemptStart = Date.now();
         try {
-          // Wait 20s before hedging duplicate STT request so normal 10-15s transcriptions never saturate NISAY queue
-          const primaryIsProxy = (attempt % 2 === 0);
-          return await raceHedgedRequest(
-            (sig) => callSttEndpoint(primaryIsProxy ? proxySttUrl : directSttUrl, !primaryIsProxy, modelId, chunkFile, requestId, timeoutMs, sig),
-            (sig) => callSttEndpoint(primaryIsProxy ? directSttUrl : proxySttUrl, primaryIsProxy, modelId, chunkFile, requestId, timeoutMs, sig),
-            20000
-          );
+          const resSegs = await callSttEndpoint(targetUrl, false, modelId, chunkFile, requestId, timeoutMs, null);
+          preferredSttRoute = useProxy ? 'proxy' : 'direct';
+          return resSegs;
         } catch (err) {
           if (err && err.fatal) throw err;
           if (attempt + 1 < maxAttempts) {
-            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : Math.min(8, 2 * (attempt + 1));
-            const waitMs = Math.min((backoffSec * 1000) + Math.round(Math.random() * 600), 20000);
-            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — retrying in ' + (waitMs / 1000).toFixed(1) + 's…', 'w');
+            const fastFail = (Date.now() - attemptStart) < 4000;
+            const backoffSec = err && err.retryAfterSec
+              ? err.retryAfterSec
+              : (fastFail ? 0.3 : Math.min(6, 1.5 * (attempt + 1)));
+            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 400), 15000);
+            const nextRouteLabel = useProxy ? 'direct' : 'backup';
+            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — trying ' + nextRouteLabel + ' in ' + (waitMs / 1000).toFixed(1) + 's…', 'w');
             await sleep(waitMs);
           }
         }
@@ -2600,7 +2609,7 @@ async function listenNisay(resumed) {
 
   const allCues = [];
   if (a && a.total > 0) {
-    // Keep 30s chunks (fast ~10s server turnaround; 60s+ chunks risk upstream header timeouts)
+    // Keep 30s chunks sequential so api.nisay.store never stalls concurrent streams on mobile
     const rawTotal = a.total;
     const rawPcms = new Array(rawTotal);
     const groupSize = 1;
@@ -2609,8 +2618,8 @@ async function listenNisay(resumed) {
       groups.push({ startIdx: gStart, count: Math.min(groupSize, rawTotal - gStart), offsetSec: gStart * a.CHs });
     }
     const totalChunks = groups.length;
-    const CHUNK_CONC = Math.min(3, totalChunks);
-    log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' parallel streams)…');
+    const CHUNK_CONC = 1;
+    log('NISAY Turbo Transcribing ' + totalChunks + ' parts (stable direct stream)…');
 
     const pcmChunks = new Array(totalChunks);
     const chunkFiles = new Array(totalChunks);
@@ -3107,7 +3116,7 @@ async function translateNisay() {
     batches.push(need.slice(p, p + batchSize));
   }
 
-  const CONCURRENCY = 6;
+  const CONCURRENCY = 3;
   let done = 0;
 
   const fastSystemPrompt = 'You are an expert Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
@@ -3188,12 +3197,15 @@ async function translateNisay() {
     };
     const modelOrder = trAutoFallback ? (TRANSLATE_CHAINS[selectedTrModel] || [selectedTrModel, 'muse-spark', 'gpt-5.6-luna', 'gemini-4-helium']) : [selectedTrModel];
     const proxyChatUrl = 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey);
-    const directChatUrl = 'https://api.nisay.store/v1/chat/completions';
+    const directChatUrl = 'https://api.nisay.store/v1/chat/completions?key=' + encodeURIComponent(nisayKey);
+    const directTranslateUrl = 'https://api.nisay.store/v1/translate?key=' + encodeURIComponent(nisayKey);
+    const proxyTranslateUrl = 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/translate?key=' + encodeURIComponent(nisayKey);
     const routes = [
-      { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[0], timeout: 22000 },
-      { type: 'chat', url: proxyChatUrl, useAuth: false, model: 'gpt-6.3-astra', timeout: 18000 },
-      { type: 'chat', url: directChatUrl, useAuth: true, model: modelOrder[1] || modelOrder[0], timeout: 22000 },
-      { type: 'translate', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/translate?key=' + encodeURIComponent(nisayKey), useAuth: false, model: modelOrder[0], timeout: 24000 }
+      { type: 'chat', url: directChatUrl, useAuth: false, model: modelOrder[0], timeout: 26000 },
+      { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[0], timeout: 26000 },
+      { type: 'chat', url: directChatUrl, useAuth: false, model: modelOrder[1] || 'gpt-6.3-astra', timeout: 26000 },
+      { type: 'translate', url: directTranslateUrl, useAuth: false, model: modelOrder[0], timeout: 26000 },
+      { type: 'translate', url: proxyTranslateUrl, useAuth: false, model: modelOrder[0], timeout: 26000 }
     ];
 
     async function callTranslateRoute(rt, externalSignal) {
@@ -3288,7 +3300,7 @@ async function translateNisay() {
       winner = await raceHedgedRequest(
         (sig) => callTranslateRoute(routes[0], sig),
         (sig) => callTranslateRoute(routes[1], sig),
-        4000
+        12000
       );
     } catch (err) {
       if (err && err.fatal) throw err;
