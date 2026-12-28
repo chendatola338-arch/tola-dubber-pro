@@ -15,6 +15,7 @@ if (near || b.children.length < 3) b.scrollTop = b.scrollHeight;
 const log = m => { $('log').textContent = m; if (m) blog(m, /^⚠/.test(m) ? 'w' : /^✓|^Done/.test(m) ? 'k' : '') };
 $('blogclear').onclick = () => { $('blogbody').innerHTML = ''; _bl = ''; };
 let curFile, segs = [], spoken = new Set(), dubbing = false, kmVoice = null;
+window._tolaSegsRef = () => segs;
 let _idbP = null;
 function _0x1396() {
 if (_idbP) return _idbP;
@@ -162,6 +163,7 @@ function load(f, isRestore) {
 if (!f || !((f.type || '').startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|3gp|avi)$/i.test(f.name || ''))) return log('Please choose a video file.');
 _0x12b9(); dubbing = false; plan = []; played = new Set(); spoken = new Set(); _0x1473++;
 curFile = f; ENV = null; v.src = URL.createObjectURL(f); v.muted = false; if (typeof applyBgmVolume === 'function') applyBgmVolume((+$('vol').value || 65) / 100); $('stage').hidden = false; $('dropTxt').textContent = '✓ ' + (f.name || 'Saved video') + ' · click to change';
+if (window.TolaVideoEditor) window.TolaVideoEditor.refreshUI();
 _0x14b7({ hidden: false, disabled: false }); segs = []; $('resCard').hidden = true; if ($('editHint')) $('editHint').hidden = true; $('cap').textContent = ''; log('');
 ['s1', 's2', 's3'].forEach(i => $(i).className = 's'); $('bar').style.width = '0%';
 if (!isRestore) {
@@ -1733,7 +1735,7 @@ return { blob: outBlob, dur, ext: outExt };
 } finally { try { input.dispose() } catch (_) { } }
 }
 
-function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, isBgmActive, speechWindows, preEncodedAacBlob = null) {
+function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, isBgmActive, speechWindows, preEncodedAacBlob = null, audioOnly = false) {
   return new Promise((resolve, reject) => {
     if (typeof Worker === 'undefined') {
       reject(new Error('WORKER_UNAVAILABLE'));
@@ -1741,7 +1743,7 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
     }
     let worker = null;
     try {
-      worker = new Worker('./export-worker.js?v=worker_isolated_v71', { type: 'module' });
+      worker = new Worker('./export-worker.js?v=worker_isolated_v72', { type: 'module' });
     } catch (err) {
       reject(new Error('WORKER_UNAVAILABLE'));
       return;
@@ -1795,7 +1797,8 @@ function runWorkerExport(file, voiceFloat32, voiceSampleRate, durHint, vGain, is
       vGain,
       isBgmActive,
       speechWindows,
-      preEncodedAacBlob: preEncodedAacBlob || null
+      preEncodedAacBlob: preEncodedAacBlob || null,
+      audioOnly: !!audioOnly
     };
     const transfers = (voiceFloat32 && voiceFloat32.buffer) ? [voiceFloat32.buffer] : [];
     worker.postMessage(payload, transfers);
@@ -1981,21 +1984,42 @@ const bgmEl = $('bgmMode');
 const isBgmActive = bgmEl ? bgmEl.checked : true;
 const speechWins = (_speechWindows || []).map(w => ({ start: w.start, end: w.end }));
 
+window._tolaSegsRef = () => segs;
 let rawExport = null;
-try {
-  rawExport = await runWorkerExport(curFile, voiceFloat32, voiceSr, durHint, vGain, isBgmActive, speechWins);
-} catch (workerErr) {
-  const wMsg = String(workerErr && workerErr.message || workerErr);
-  blog('⚠ Worker notice (' + wMsg + ') — trying direct stream copy…', 'w');
-  // Rebuild voice buffer on main thread only if Worker unavailable before transfer failed
-  const cfg = await _0x1330();
-  const voiceFb = await _0x1264(await _0x1297(), durHint, cfg.asr);
-  let mixedFb = await _0x12fd(voiceFb, durHint, cfg.asr);
-  segs.forEach(s => { s.buf = null; s.fit = null; });
-  const mixedRef = { buf: mixedFb };
-  mixedFb = null;
-  rawExport = await _0x130e(await _0x12ec(), cfg, mixedRef);
-  mixedRef.buf = null;
+const hasVisualEdits = !!(window.TolaVideoEditor && window.TolaVideoEditor.hasActiveVisualEdits(segs));
+if (hasVisualEdits) {
+  log('Preparing dubbed audio & rendering Sponsor / Video edits…');
+  const audioMixRes = await runWorkerExport(curFile, voiceFloat32, voiceSr, durHint, vGain, isBgmActive, speechWins, null, true);
+  if (!audioMixRes || !audioMixRes.blob) throw new Error('Audio mix step failed before video rendering.');
+  const m = await _0x12ec();
+  rawExport = await window.TolaVideoEditor.exportEditedVideo({
+    m,
+    file: curFile,
+    audioBlob: audioMixRes.blob,
+    durHint: audioMixRes.dur || durHint,
+    segs,
+    onProgress: (pct, msg) => {
+      _0x1495(pct);
+      if (msg) log(msg);
+    },
+    onLog: (msg, kind) => blog(msg, kind || '')
+  });
+} else {
+  try {
+    rawExport = await runWorkerExport(curFile, voiceFloat32, voiceSr, durHint, vGain, isBgmActive, speechWins);
+  } catch (workerErr) {
+    const wMsg = String(workerErr && workerErr.message || workerErr);
+    blog('⚠ Worker notice (' + wMsg + ') — trying direct stream copy…', 'w');
+    // Rebuild voice buffer on main thread only if Worker unavailable before transfer failed
+    const cfg = await _0x1330();
+    const voiceFb = await _0x1264(await _0x1297(), durHint, cfg.asr);
+    let mixedFb = await _0x12fd(voiceFb, durHint, cfg.asr);
+    segs.forEach(s => { s.buf = null; s.fit = null; });
+    const mixedRef = { buf: mixedFb };
+    mixedFb = null;
+    rawExport = await _0x130e(await _0x12ec(), cfg, mixedRef);
+    mixedRef.buf = null;
+  }
 }
 
 if (!rawExport || !rawExport.blob) throw new Error('Could not package video output.');

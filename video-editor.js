@@ -1,0 +1,1710 @@
+// TOLA Dubber PRO — Video Editor & Multi-Sponsor Studio
+// Supports: Video filters/flip/zoom, Blur regions, Watermark Logo, Top/Bottom Banner,
+// Multi-appearance Sponsor overlays (repeat intervals + custom time slots), and Khmer Subtitle burn-in.
+// Preserves Zero-Reencode Direct Stream Copy whenever no visual edit options are enabled.
+
+(function () {
+  'use strict';
+
+  const STORAGE_KEY = 'tola_ve_state_v1';
+
+  function createDefaultSponsorItem(id) {
+    return {
+      id: id || 1,
+      name: 'Sponsor ' + (id || 1),
+      dataUrl: '',
+      ctaText: '',
+      badgeBg: '#7c3aed',
+      posPreset: 'bottom-center',
+      x: 50,
+      y: 78,
+      widthPct: 36,
+      opacity: 95,
+      anim: 'slide',
+      scheduleMode: 'repeat',
+      repeatStart: 3,
+      repeatEvery: 30,
+      repeatDur: 6,
+      repeatCount: 0,
+      slots: [
+        { start: 3, dur: 6 },
+        { start: 33, dur: 6 }
+      ]
+    };
+  }
+
+  function createDefaultState() {
+    return {
+      activeTab: null,
+      video: { enabled: false, brightness: 100, contrast: 100, saturation: 100, zoom: 100, flipH: false },
+      blur: {
+        enabled: false,
+        selectedIdx: 0,
+        boxes: [{ id: 1, x: 8, y: 80, w: 84, h: 14, strength: 16, style: 'blur' }]
+      },
+      logo: { enabled: false, dataUrl: '', preset: 'tr', x: 80, y: 6, size: 15, opacity: 90 },
+      banner: {
+        enabled: false,
+        text: '',
+        pos: 'bottom',
+        heightPct: 10,
+        fontSize: 18,
+        bgStyle: 'purple',
+        bgColor: '#5b21b6',
+        textColor: '#ffffff',
+        opacity: 90,
+        marquee: false
+      },
+      sponsor: {
+        enabled: false,
+        selectedIdx: 0,
+        items: [createDefaultSponsorItem(1)]
+      },
+      sub: {
+        burn: false,
+        fontSize: 20,
+        bottomPct: 9,
+        color: '#ffffff',
+        bgPill: true
+      }
+    };
+  }
+
+  let state = createDefaultState();
+  const imageCache = new Map(); // dataUrl -> { img, loading }
+  let blurTempCanvas = null;
+  let lastOverlayRenderKey = '';
+
+  const $id = (id) => document.getElementById(id);
+
+  function clamp(v, min, max) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function fmtSec(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ':' + String(r).padStart(2, '0');
+  }
+
+  function parseTimeInput(raw) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, raw);
+    const str = String(raw || '').trim();
+    if (!str) return 0;
+    if (/^\d+(?:\.\d+)?$/.test(str)) return Math.max(0, parseFloat(str));
+    const parts = str.split(':').map(Number);
+    if (parts.some((x) => !Number.isFinite(x) || x < 0)) return 0;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  function escHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function loadImageAsset(dataUrl, onReady) {
+    if (!dataUrl) return null;
+    const cached = imageCache.get(dataUrl);
+    if (cached && cached.img && cached.img.complete && cached.img.naturalWidth > 0) {
+      return cached.img;
+    }
+    if (cached && cached.loading) return null;
+    const img = new Image();
+    imageCache.set(dataUrl, { img, loading: true });
+    img.onload = () => {
+      imageCache.set(dataUrl, { img, loading: false });
+      lastOverlayRenderKey = '';
+      updateLiveStage(true);
+      if (onReady) onReady(img);
+    };
+    img.onerror = () => {
+      imageCache.delete(dataUrl);
+    };
+    img.src = dataUrl;
+    return null;
+  }
+
+  function ensureImageLoaded(dataUrl) {
+    return new Promise((resolve) => {
+      if (!dataUrl) return resolve(null);
+      const cached = imageCache.get(dataUrl);
+      if (cached && cached.img && cached.img.complete && cached.img.naturalWidth > 0) {
+        return resolve(cached.img);
+      }
+      const img = new Image();
+      img.onload = () => {
+        imageCache.set(dataUrl, { img, loading: false });
+        resolve(img);
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+
+  function saveState() {
+    try {
+      const serializable = JSON.stringify(state);
+      localStorage.setItem(STORAGE_KEY, serializable);
+    } catch (_) {
+      // Fallback: save without large DataURLs if quota exceeded
+      try {
+        const slim = JSON.parse(JSON.stringify(state));
+        if (slim.logo && slim.logo.dataUrl && slim.logo.dataUrl.length > 200000) slim.logo.dataUrl = '';
+        if (slim.sponsor && Array.isArray(slim.sponsor.items)) {
+          slim.sponsor.items.forEach((it) => {
+            if (it.dataUrl && it.dataUrl.length > 200000) it.dataUrl = '';
+          });
+        }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+      } catch (_2) {}
+    }
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      const def = createDefaultState();
+      state = {
+        activeTab: parsed.activeTab || null,
+        video: Object.assign(def.video, parsed.video || {}),
+        blur: Object.assign(def.blur, parsed.blur || {}),
+        logo: Object.assign(def.logo, parsed.logo || {}),
+        banner: Object.assign(def.banner, parsed.banner || {}),
+        sponsor: Object.assign(def.sponsor, parsed.sponsor || {}),
+        sub: Object.assign(def.sub, parsed.sub || {})
+      };
+      if (!Array.isArray(state.blur.boxes) || !state.blur.boxes.length) {
+        state.blur.boxes = def.blur.boxes;
+      }
+      if (!Array.isArray(state.sponsor.items) || !state.sponsor.items.length) {
+        state.sponsor.items = [createDefaultSponsorItem(1)];
+      }
+      state.sponsor.items = state.sponsor.items.map((it, i) => Object.assign(createDefaultSponsorItem(i + 1), it));
+      if (state.logo.dataUrl) loadImageAsset(state.logo.dataUrl);
+      state.sponsor.items.forEach((it) => { if (it.dataUrl) loadImageAsset(it.dataUrl); });
+    } catch (_) {
+      state = createDefaultState();
+    }
+  }
+
+  function getSponsorWindows(item, videoDur) {
+    if (!item) return [];
+    const maxHorizon = Number.isFinite(videoDur) && videoDur > 1 ? videoDur : 300;
+    if (item.scheduleMode === 'repeat') {
+      const first = Math.max(0, Number(item.repeatStart) || 0);
+      const every = Math.max(2, Number(item.repeatEvery) || 30);
+      const showDur = Math.max(1, Number(item.repeatDur) || 6);
+      const cap = Number(item.repeatCount) > 0 ? Math.min(200, Math.floor(item.repeatCount)) : 200;
+      const out = [];
+      let t = first;
+      let count = 0;
+      while (t < maxHorizon && count < cap) {
+        out.push({ start: t, end: t + showDur, dur: showDur });
+        t += every;
+        count++;
+      }
+      return out;
+    }
+    const slots = Array.isArray(item.slots) ? item.slots : [];
+    return slots
+      .map((s) => {
+        const st = Math.max(0, Number(s && s.start) || 0);
+        const du = Math.max(0.5, Number(s && s.dur) || 5);
+        return { start: st, end: st + du, dur: du };
+      })
+      .sort((a, b) => a.start - b.start);
+  }
+
+  function evalSponsorAt(item, t, videoDur) {
+    const wins = getSponsorWindows(item, videoDur);
+    for (let i = 0; i < wins.length; i++) {
+      const w = wins[i];
+      if (t >= w.start && t <= w.end) {
+        const inP = Math.min(1, (t - w.start) / 0.35);
+        const outP = Math.min(1, (w.end - t) / 0.25);
+        const ease = Math.min(inP, outP);
+        return { visible: true, windowIndex: i, window: w, ease };
+      }
+    }
+    return { visible: false, windowIndex: -1, window: null, ease: 0 };
+  }
+
+  function hasVideoAdjustments() {
+    const v = state.video;
+    return !!(v.enabled && (v.brightness !== 100 || v.contrast !== 100 || v.saturation !== 100 || v.zoom !== 100 || v.flipH));
+  }
+
+  function hasBlurActive() {
+    return !!(state.blur.enabled && Array.isArray(state.blur.boxes) && state.blur.boxes.length > 0);
+  }
+
+  function hasLogoActive() {
+    return !!(state.logo.enabled && state.logo.dataUrl);
+  }
+
+  function hasBannerActive() {
+    return !!(state.banner.enabled && state.banner.text && state.banner.text.trim().length > 0);
+  }
+
+  function hasSponsorActive() {
+    return !!(state.sponsor.enabled && state.sponsor.items.some((it) => (it.dataUrl || (it.ctaText && it.ctaText.trim())) && getSponsorWindows(it, 600).length > 0));
+  }
+
+  function hasSubBurnActive(segs) {
+    if (!state.sub.burn) return false;
+    if (segs === undefined) return true;
+    return Array.isArray(segs) && segs.some((s) => s && s.km && s.km.trim());
+  }
+
+  function hasActiveVisualEdits(segs) {
+    return hasVideoAdjustments() || hasBlurActive() || hasLogoActive() || hasBannerActive() || hasSponsorActive() || hasSubBurnActive(segs);
+  }
+
+  function getActiveSummary(segs) {
+    const list = [];
+    if (hasVideoAdjustments()) list.push({ tab: 'video', label: 'Video' });
+    if (hasBlurActive()) list.push({ tab: 'blur', label: 'Blur (' + state.blur.boxes.length + ')' });
+    if (hasLogoActive()) list.push({ tab: 'logo', label: 'Logo' });
+    if (hasBannerActive()) list.push({ tab: 'banner', label: 'Banner' });
+    if (hasSponsorActive()) {
+      const vid = $id('v');
+      const d = vid && Number.isFinite(vid.duration) && vid.duration > 1 ? vid.duration : 180;
+      const totalOcc = state.sponsor.items.reduce((acc, it) => acc + ((it.dataUrl || (it.ctaText && it.ctaText.trim())) ? getSponsorWindows(it, d).length : 0), 0);
+      list.push({ tab: 'sponsor', label: 'Sponsor (' + totalOcc + 'x)' });
+    }
+    if (hasSubBurnActive(segs)) list.push({ tab: 'sub', label: 'Khmer Sub' });
+    return list;
+  }
+
+  function getBannerBgGradient(styleName, customBg) {
+    if (styleName === 'purple') return ['#5b21b6', '#2563eb'];
+    if (styleName === 'gold') return ['#b45309', '#f59e0b'];
+    if (styleName === 'red') return ['#991b1b', '#ef4444'];
+    if (styleName === 'emerald') return ['#065f46', '#10b981'];
+    if (styleName === 'dark') return ['#0f172a', '#1e293b'];
+    return [customBg || '#5b21b6', customBg || '#5b21b6'];
+  }
+
+  function getVideoFilterCss() {
+    if (!hasVideoAdjustments()) return { filter: 'none', transform: 'none' };
+    const v = state.video;
+    const filter = `brightness(${v.brightness}%) contrast(${v.contrast}%) saturate(${v.saturation}%)`;
+    const sx = (v.flipH ? -1 : 1) * (v.zoom / 100);
+    const sy = (v.zoom / 100);
+    const transform = (sx === 1 && sy === 1) ? 'none' : `scale(${sx}, ${sy})`;
+    return { filter, transform };
+  }
+
+  // =========================================================================
+  // Live Preview inside #stage
+  // =========================================================================
+  function updateLiveStage(forceDom) {
+    const vid = $id('v');
+    const ov = $id('veOverlay');
+    const cap = $id('cap');
+    if (vid) {
+      const css = getVideoFilterCss();
+      vid.style.filter = css.filter;
+      vid.style.transform = css.transform;
+    }
+    if (cap) {
+      cap.style.fontSize = clamp(state.sub.fontSize, 12, 40) + 'px';
+      cap.style.bottom = Math.max(12, clamp(state.sub.bottomPct, 2, 35) * 3.5) + 'px';
+      cap.style.color = state.sub.color || '#ffffff';
+      cap.style.background = state.sub.bgPill ? 'rgba(5, 8, 23, 0.72)' : 'transparent';
+      cap.style.borderRadius = state.sub.bgPill ? '10px' : '0';
+    }
+    if (!ov) return;
+
+    const t = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    const d = vid && Number.isFinite(vid.duration) && vid.duration > 1 ? vid.duration : 180;
+
+    // Build static + time-active DOM key to avoid thrashing DOM on every 25ms tick
+    const spKey = hasSponsorActive()
+      ? state.sponsor.items.map((it) => {
+          const ev = evalSponsorAt(it, t, d);
+          return it.id + ':' + (ev.visible ? '1' : '0');
+        }).join(',')
+      : 'off';
+
+    const stateKey = [
+      forceDom ? Math.random() : '',
+      state.activeTab,
+      hasBlurActive() ? JSON.stringify(state.blur.boxes) : 'nb',
+      hasLogoActive() ? [state.logo.dataUrl.slice(-24), state.logo.x, state.logo.y, state.logo.size, state.logo.opacity].join(',') : 'nl',
+      hasBannerActive() ? [state.banner.text, state.banner.pos, state.banner.heightPct, state.banner.fontSize, state.banner.bgStyle, state.banner.textColor, state.banner.opacity].join(',') : 'nba',
+      hasSponsorActive() ? spKey : 'nsp'
+    ].join('|');
+
+    if (!forceDom && stateKey === lastOverlayRenderKey) {
+      // Smoothly update live slot pill highlight if Sponsor tab is open
+      updateSponsorTimelineLiveHighlight(t, d);
+      return;
+    }
+    lastOverlayRenderKey = stateKey;
+
+    let html = '';
+    if (hasBlurActive()) {
+      const isEditingBlur = state.activeTab === 'blur';
+      state.blur.boxes.forEach((b) => {
+        const bg = b.style === 'solid'
+          ? 'rgba(8,10,20,0.92)'
+          : (b.style === 'dark' ? 'rgba(8,12,24,0.48)' : 'rgba(255,255,255,0.06)');
+        const blurPx = clamp(b.strength, 2, 36);
+        html += `<div class="ve-ov-blur${isEditingBlur ? ' editing' : ''}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%;background:${bg};backdrop-filter:blur(${blurPx}px);-webkit-backdrop-filter:blur(${blurPx}px);"></div>`;
+      });
+    }
+
+    if (hasBannerActive()) {
+      const b = state.banner;
+      const [c1, c2] = getBannerBgGradient(b.bgStyle, b.bgColor);
+      const posCss = b.pos === 'top' ? 'top:0;' : 'bottom:0;';
+      html += `<div class="ve-ov-banner" style="${posCss}min-height:${b.heightPct}%;background:linear-gradient(90deg,${c1},${c2});opacity:${(b.opacity || 90) / 100};color:${escHtml(b.textColor || '#fff')};font-size:${clamp(b.fontSize, 11, 34)}px;">${escHtml(b.text)}</div>`;
+    }
+
+    if (hasLogoActive()) {
+      const l = state.logo;
+      html += `<img class="ve-ov-logo" src="${l.dataUrl}" alt="" style="left:${l.x}%;top:${l.y}%;width:${l.size}%;opacity:${(l.opacity || 90) / 100};" />`;
+    }
+
+    if (hasSponsorActive()) {
+      state.sponsor.items.forEach((it) => {
+        if (!it.dataUrl && !(it.ctaText && it.ctaText.trim())) return;
+        const ev = evalSponsorAt(it, t, d);
+        if (!ev.visible) return;
+        const [c1, c2] = getBannerBgGradient('custom', it.badgeBg || '#7c3aed');
+        const imgHtml = it.dataUrl ? `<img src="${it.dataUrl}" alt="" />` : '';
+        const txtHtml = (it.ctaText && it.ctaText.trim())
+          ? `<div class="ve-ov-sponsor-badge" style="background:linear-gradient(135deg,${it.badgeBg || '#7c3aed'},#0ea5e9);font-size:13px;">${escHtml(it.ctaText)}</div>`
+          : '';
+        html += `<div class="ve-ov-sponsor" style="left:${it.x}%;top:${it.y}%;width:${it.widthPct}%;transform:translate(-50%,-50%);opacity:${(it.opacity || 95) / 100};">${imgHtml}${txtHtml}</div>`;
+      });
+    }
+
+    ov.innerHTML = html;
+    updateSponsorTimelineLiveHighlight(t, d);
+  }
+
+  function updateSponsorTimelineLiveHighlight(t, d) {
+    const chips = document.querySelectorAll('.ve-tl-chip[data-sp-win]');
+    if (!chips.length) return;
+    chips.forEach((el) => {
+      const st = Number(el.dataset.st);
+      const en = Number(el.dataset.en);
+      el.classList.toggle('live', t >= st && t <= en);
+    });
+    const rows = document.querySelectorAll('.ve-slot-row[data-slot-idx]');
+    rows.forEach((el) => {
+      const st = Number(el.dataset.st);
+      const en = Number(el.dataset.en);
+      el.classList.toggle('live', t >= st && t <= en);
+    });
+  }
+
+  // =========================================================================
+  // Canvas2D Compositor (Shared Frame Renderer for Export)
+  // =========================================================================
+  function getBlurCanvas(w, h) {
+    if (!blurTempCanvas) {
+      blurTempCanvas = document.createElement('canvas');
+    }
+    if (blurTempCanvas.width !== w) blurTempCanvas.width = w;
+    if (blurTempCanvas.height !== h) blurTempCanvas.height = h;
+    return blurTempCanvas;
+  }
+
+  function wrapKhmerLines(ctx, text, maxWidth) {
+    const clean = String(text || '').trim();
+    if (!clean) return [];
+    const paras = clean.split('\n');
+    const lines = [];
+    for (const para of paras) {
+      const words = para.split(/(\s+)/);
+      let line = '';
+      for (const token of words) {
+        if (!token) continue;
+        const candidate = line + token;
+        if (ctx.measureText(candidate).width <= maxWidth) {
+          line = candidate;
+        } else if (!line) {
+          // Break long unbroken Khmer/word sequence by characters
+          let cur = '';
+          for (const ch of Array.from(token)) {
+            if (ctx.measureText(cur + ch).width <= maxWidth) {
+              cur += ch;
+            } else {
+              if (cur) lines.push(cur);
+              cur = ch;
+            }
+          }
+          line = cur;
+        } else {
+          lines.push(line.trim());
+          line = token.trimStart();
+        }
+      }
+      if (line.trim()) lines.push(line.trim());
+    }
+    return lines;
+  }
+
+  function drawRoundedRectPath(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function compositeFrame(ctx, canvas, drawSourceFn, W, H, t, dur, segs, assetsMap) {
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. Video Frame + Adjustments (Brightness / Contrast / Saturation / Zoom / FlipH)
+    ctx.save();
+    if (hasVideoAdjustments()) {
+      const v = state.video;
+      if ('filter' in ctx) {
+        ctx.filter = `brightness(${v.brightness}%) contrast(${v.contrast}%) saturate(${v.saturation}%)`;
+      }
+      const zoom = v.zoom / 100;
+      const sx = (v.flipH ? -1 : 1) * zoom;
+      const sy = zoom;
+      if (sx !== 1 || sy !== 1) {
+        ctx.translate(W / 2, H / 2);
+        ctx.scale(sx, sy);
+        ctx.translate(-W / 2, -H / 2);
+      }
+    }
+    drawSourceFn(ctx, 0, 0, W, H);
+    ctx.restore();
+    if ('filter' in ctx) ctx.filter = 'none';
+
+    // 2. Blur Regions (Universal Pixel-Downsample Blur + Optional Tint)
+    if (hasBlurActive()) {
+      for (const b of state.blur.boxes) {
+        const bx = Math.max(0, Math.round((b.x / 100) * W));
+        const by = Math.max(0, Math.round((b.y / 100) * H));
+        const bw = Math.min(W - bx, Math.max(4, Math.round((b.w / 100) * W)));
+        const bh = Math.min(H - by, Math.max(4, Math.round((b.h / 100) * H)));
+        if (bw <= 0 || bh <= 0) continue;
+
+        ctx.save();
+        drawRoundedRectPath(ctx, bx, by, bw, bh, Math.min(12, bh * 0.18));
+        ctx.clip();
+        if (b.style !== 'solid') {
+          const factor = Math.max(4, Math.round(clamp(b.strength, 4, 36) * 0.9));
+          const tw = Math.max(2, Math.round(bw / factor));
+          const th = Math.max(2, Math.round(bh / factor));
+          const tmp = getBlurCanvas(tw, th);
+          const tctx = tmp.getContext('2d');
+          tctx.clearRect(0, 0, tw, th);
+          tctx.drawImage(canvas, bx, by, bw, bh, 0, 0, tw, th);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(tmp, 0, 0, tw, th, bx, by, bw, bh);
+          if (b.style === 'dark') {
+            ctx.fillStyle = 'rgba(8, 12, 24, 0.45)';
+            ctx.fillRect(bx, by, bw, bh);
+          }
+        } else {
+          ctx.fillStyle = 'rgba(8, 10, 20, 0.94)';
+          ctx.fillRect(bx, by, bw, bh);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 3. Banner Bar (Top / Bottom)
+    if (hasBannerActive()) {
+      const b = state.banner;
+      const barH = Math.max(28, Math.round((clamp(b.heightPct, 5, 25) / 100) * H));
+      const barY = b.pos === 'top' ? 0 : (H - barH);
+      const [c1, c2] = getBannerBgGradient(b.bgStyle, b.bgColor);
+      ctx.save();
+      ctx.globalAlpha = clamp(b.opacity, 10, 100) / 100;
+      const grad = ctx.createLinearGradient(0, barY, W, barY);
+      grad.addColorStop(0, c1);
+      grad.addColorStop(1, c2);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, barY, W, barH);
+
+      const fSize = Math.round(clamp(b.fontSize, 12, 34) * (H / 540));
+      ctx.font = `700 ${fSize}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
+      ctx.fillStyle = b.textColor || '#ffffff';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = b.marquee ? 'left' : 'center';
+      ctx.beginPath();
+      ctx.rect(0, barY, W, barH);
+      ctx.clip();
+      const textY = barY + barH / 2;
+      if (b.marquee) {
+        const tw = ctx.measureText(b.text).width + 60;
+        const span = W + tw;
+        const x = W - ((t * Math.max(80, W * 0.14)) % span);
+        ctx.fillText(b.text, x, textY);
+      } else {
+        ctx.fillText(b.text, W / 2, textY, W - 24);
+      }
+      ctx.restore();
+    }
+
+    // 4. Watermark Logo
+    if (hasLogoActive()) {
+      const l = state.logo;
+      const img = assetsMap.get(l.dataUrl) || loadImageAsset(l.dataUrl);
+      if (img && img.naturalWidth > 0) {
+        const lw = Math.max(16, Math.round((clamp(l.size, 4, 50) / 100) * W));
+        const lh = Math.round(lw * (img.naturalHeight / img.naturalWidth));
+        const lx = clamp((l.x / 100) * W, 0, W - lw);
+        const ly = clamp((l.y / 100) * H, 0, H - lh);
+        ctx.save();
+        ctx.globalAlpha = clamp(l.opacity, 10, 100) / 100;
+        ctx.drawImage(img, lx, ly, lw, lh);
+        ctx.restore();
+      }
+    }
+
+    // 5. Timed Multi-Appearance Sponsor Overlays
+    if (hasSponsorActive()) {
+      for (const it of state.sponsor.items) {
+        const spImg = it.dataUrl ? (assetsMap.get(it.dataUrl) || loadImageAsset(it.dataUrl)) : null;
+        const hasTxt = !!(it.ctaText && it.ctaText.trim());
+        if (!spImg && !hasTxt) continue;
+        const ev = evalSponsorAt(it, t, dur);
+        if (!ev.visible) continue;
+
+        const targetW = Math.max(48, Math.round((clamp(it.widthPct, 14, 95) / 100) * W));
+        const imgH = (spImg && spImg.naturalWidth > 0)
+          ? Math.round(targetW * (spImg.naturalHeight / spImg.naturalWidth))
+          : 0;
+
+        const fontPx = Math.max(13, Math.round((H / 540) * 14));
+        let txtH = 0;
+        let txtLines = [];
+        if (hasTxt) {
+          ctx.font = `800 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
+          txtLines = wrapKhmerLines(ctx, it.ctaText.trim(), targetW - 24);
+          txtH = txtLines.length * Math.round(fontPx * 1.35) + 14;
+        }
+        const gap = (imgH > 0 && txtH > 0) ? 6 : 0;
+        const totalH = imgH + gap + txtH;
+        const cx = clamp((it.x / 100) * W, targetW / 2 + 6, W - targetW / 2 - 6);
+        const cy = clamp((it.y / 100) * H, totalH / 2 + 6, H - totalH / 2 - 6);
+
+        ctx.save();
+        let alpha = (clamp(it.opacity, 15, 100) / 100);
+        let scale = 1;
+        let dyOffset = 0;
+        if (it.anim === 'fade') {
+          alpha *= ev.ease;
+        } else if (it.anim === 'slide') {
+          alpha *= ev.ease;
+          dyOffset = (1 - ev.ease) * 28;
+        } else if (it.anim === 'pop') {
+          alpha *= ev.ease;
+          scale = 0.85 + 0.15 * ev.ease;
+        }
+
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.translate(cx, cy + dyOffset);
+        if (scale !== 1) ctx.scale(scale, scale);
+
+        const boxLeft = -targetW / 2;
+        const boxTop = -totalH / 2;
+
+        if (imgH > 0 && spImg) {
+          ctx.save();
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+          ctx.shadowBlur = 16;
+          drawRoundedRectPath(ctx, boxLeft, boxTop, targetW, imgH, 12);
+          ctx.clip();
+          ctx.drawImage(spImg, boxLeft, boxTop, targetW, imgH);
+          ctx.restore();
+        }
+
+        if (txtH > 0 && txtLines.length) {
+          const pillY = boxTop + imgH + gap;
+          const grad = ctx.createLinearGradient(boxLeft, pillY, boxLeft + targetW, pillY);
+          grad.addColorStop(0, it.badgeBg || '#7c3aed');
+          grad.addColorStop(1, '#0ea5e9');
+          ctx.save();
+          ctx.shadowColor = 'rgba(0,0,0,0.45)';
+          ctx.shadowBlur = 12;
+          drawRoundedRectPath(ctx, boxLeft, pillY, targetW, txtH, 10);
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.font = `800 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const lineStep = Math.round(fontPx * 1.35);
+          txtLines.forEach((ln, idx) => {
+            ctx.fillText(ln, 0, pillY + 7 + (idx + 0.5) * lineStep, targetW - 20);
+          });
+        }
+        ctx.restore();
+      }
+    }
+
+    // 6. Optional Burned Khmer Subtitles
+    if (hasSubBurnActive(segs)) {
+      let curText = '';
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        const end = Number(s.e) > s.t ? s.e : s.t + 4;
+        if (t >= s.t && t < end && s.km) {
+          curText = s.km;
+          break;
+        }
+      }
+      if (curText.trim()) {
+        const fontPx = Math.round(clamp(state.sub.fontSize, 12, 40) * (H / 540));
+        ctx.save();
+        ctx.font = `700 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const lines = wrapKhmerLines(ctx, curText, W * 0.86).slice(0, 3);
+        const lineH = Math.round(fontPx * 1.45);
+        const padX = Math.round(fontPx * 0.75);
+        const padY = Math.round(fontPx * 0.35);
+        let maxW = 0;
+        lines.forEach((ln) => { maxW = Math.max(maxW, ctx.measureText(ln).width); });
+        const boxW = Math.min(W - 20, maxW + padX * 2);
+        const boxH = lines.length * lineH + padY * 2;
+        const bottomMargin = Math.round((clamp(state.sub.bottomPct, 2, 35) / 100) * H);
+        const boxY = Math.max(8, H - bottomMargin - boxH);
+
+        if (state.sub.bgPill) {
+          ctx.fillStyle = 'rgba(5, 8, 23, 0.78)';
+          drawRoundedRectPath(ctx, (W - boxW) / 2, boxY, boxW, boxH, 10);
+          ctx.fill();
+        }
+        ctx.lineWidth = Math.max(3, Math.round(fontPx * 0.16));
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
+        ctx.fillStyle = state.sub.color || '#ffffff';
+        lines.forEach((ln, idx) => {
+          const ly = boxY + padY + (idx + 0.5) * lineH;
+          ctx.strokeText(ln, W / 2, ly, W - 28);
+          ctx.fillText(ln, W / 2, ly, W - 28);
+        });
+        ctx.restore();
+      }
+    }
+  }
+
+  // =========================================================================
+  // Edited MP4 Export Pipeline (WebCodecs CanvasSource + Pre-Mixed AAC Audio)
+  // =========================================================================
+  function createPagedTarget(m, mime) {
+    const BLOCK = 2 * 1024 * 1024;
+    const blocks = [];
+    let totalSize = 0;
+    const writeAt = (data, pos) => {
+      let off = 0;
+      const len = data.byteLength;
+      while (off < len) {
+        const p = pos + off;
+        const bi = Math.floor(p / BLOCK);
+        while (blocks.length <= bi) blocks.push(new Uint8Array(BLOCK));
+        const inOff = p - bi * BLOCK;
+        const n = Math.min(len - off, BLOCK - inOff);
+        blocks[bi].set(data.subarray(off, off + n), inOff);
+        off += n;
+      }
+      if (pos + len > totalSize) totalSize = pos + len;
+    };
+    const writable = new WritableStream({
+      write(chunk) {
+        if (chunk && chunk.type === 'write' && chunk.data) {
+          writeAt(chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data), chunk.position || 0);
+        }
+      }
+    });
+    return {
+      target: new m.StreamTarget(writable),
+      toBlob() {
+        if (!totalSize) return new Blob([], { type: mime });
+        const lastIdx = Math.floor((totalSize - 1) / BLOCK);
+        const rem = totalSize - lastIdx * BLOCK;
+        const partBlobs = [];
+        for (let i = 0; i <= lastIdx; i++) {
+          const chunk = (i === lastIdx) ? blocks[i].subarray(0, rem) : blocks[i];
+          partBlobs.push(new Blob([chunk]));
+          blocks[i] = null;
+        }
+        blocks.length = 0;
+        return new Blob(partBlobs, { type: mime });
+      }
+    };
+  }
+
+  async function exportEditedVideo({ m, file, audioBlob, durHint, segs, onProgress, onLog }) {
+    if (!m || !m.VideoSampleSink || !m.CanvasSource) {
+      throw new Error('Video editor renderer unavailable on this browser.');
+    }
+
+    // Preload Logo & Sponsor bitmap assets + wait for Khmer webfonts
+    const assetsMap = new Map();
+    const urls = [];
+    if (hasLogoActive()) urls.push(state.logo.dataUrl);
+    if (hasSponsorActive()) {
+      state.sponsor.items.forEach((it) => { if (it.dataUrl) urls.push(it.dataUrl); });
+    }
+    for (const u of urls) {
+      const img = await ensureImageLoaded(u);
+      if (img) assetsMap.set(u, img);
+    }
+    try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (_) {}
+
+    const input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS });
+    const audioInput = new m.Input({ source: new m.BlobSource(audioBlob), formats: m.ALL_FORMATS });
+    try {
+      const vTrack = await input.getPrimaryVideoTrack();
+      if (!vTrack) throw new Error('No video track found in file.');
+      if (!(await vTrack.canDecode())) {
+        throw new Error('This device/browser cannot decode the source video codec for visual edits. Turn off Video Edits to use fast Direct Stream Copy.');
+      }
+      let dur = 0;
+      try { dur = await vTrack.computeDuration(); } catch (_) {}
+      if (!Number.isFinite(dur) || dur <= 0) dur = durHint || 1;
+
+      const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+      const rawW = Math.max(2, Number(vTrack.displayWidth) || 1280);
+      const rawH = Math.max(2, Number(vTrack.displayHeight) || 720);
+      const maxDim = isMobile ? 1280 : 1920;
+      const scaleDown = Math.min(1, maxDim / Math.max(rawW, rawH));
+      const W = Math.max(2, (Math.round(rawW * scaleDown) & ~1));
+      const H = Math.max(2, (Math.round(rawH * scaleDown) & ~1));
+
+      const codec = typeof m.getFirstEncodableVideoCodec === 'function'
+        ? await m.getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9'], { width: W, height: H })
+        : 'avc';
+      if (!codec) {
+        throw new Error('Hardware/WebCodecs H.264 VideoEncoder is unavailable on this browser for custom visual overlays.');
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d', { alpha: false });
+
+      const usePagedOut = !!(m.StreamTarget && typeof WritableStream !== 'undefined' && (isMobile || dur > 60));
+      const fmt = new m.Mp4OutputFormat(usePagedOut ? { fastStart: false } : {});
+      const paged = usePagedOut ? createPagedTarget(m, 'video/mp4') : null;
+      const out = new m.Output({ format: fmt, target: paged ? paged.target : new m.BufferTarget() });
+
+      const bitrate = Math.min(6_000_000, Math.max(1_800_000, Math.round(W * H * 2.6)));
+      const vsrc = new m.CanvasSource(canvas, { codec, bitrate });
+      out.addVideoTrack(vsrc);
+
+      const aTrack = await audioInput.getPrimaryAudioTrack();
+      let asrc = null, aIter = null, aMeta = null, aPkt = null, aPkts = 0;
+      if (aTrack) {
+        const aDec = await aTrack.getDecoderConfig();
+        asrc = new m.EncodedAudioPacketSource(aTrack.codec);
+        out.addAudioTrack(asrc);
+        aMeta = aDec ? { decoderConfig: aDec } : undefined;
+        const aSink = new m.EncodedPacketSink(aTrack);
+        aIter = aSink.packets()[Symbol.asyncIterator]();
+        const firstA = await aIter.next();
+        aPkt = firstA && !firstA.done ? firstA.value : null;
+      }
+
+      if (onLog) onLog(`🎨 Rendering visual edits (${W}×${H}, ${getActiveSummary(segs).map((x) => x.label).join(' + ')})…`, '');
+      if (onProgress) onProgress(30, 'Rendering edited video frames…');
+
+      await out.start();
+
+      const vsink = new m.VideoSampleSink(vTrack);
+      let frames = 0;
+      let shift = 0;
+      let lastTs = -1;
+      let lastPct = 30;
+      for await (const sample of vsink.samples()) {
+        try {
+          if (frames === 0 && sample.timestamp < 0) shift = -sample.timestamp;
+          let ts = Math.max(0, sample.timestamp + shift);
+          if (frames > 0 && ts <= lastTs) ts = lastTs + 0.002;
+          lastTs = ts;
+          const fDur = Math.max(1 / 60, Number.isFinite(sample.duration) && sample.duration > 0 ? sample.duration : 1 / 30);
+
+          compositeFrame(
+            ctx,
+            canvas,
+            (c, dx, dy, dw, dh) => sample.draw(c, dx, dy, dw, dh),
+            W, H, ts, dur, segs, assetsMap
+          );
+
+          await vsrc.add(ts, fDur);
+          frames++;
+
+          if (aIter && asrc) {
+            while (aPkt && aPkt.timestamp <= ts + 0.5) {
+              await asrc.add(aPkt, aPkts === 0 ? aMeta : undefined);
+              aPkts++;
+              const nxt = await aIter.next();
+              aPkt = nxt && !nxt.done ? nxt.value : null;
+            }
+          }
+
+          const pct = Math.min(95, Math.max(30, Math.round(30 + (ts / dur) * 65)));
+          if (pct > lastPct) {
+            lastPct = pct;
+            if (onProgress) onProgress(pct, 'Rendering Sponsor / Video edits… ' + pct + '%');
+          }
+        } finally {
+          try { sample.close(); } catch (_) {}
+        }
+      }
+
+      if (!frames) throw new Error('No video frames could be rendered.');
+      vsrc.close();
+      if (aIter && asrc) {
+        while (aPkt) {
+          await asrc.add(aPkt, aPkts === 0 ? aMeta : undefined);
+          aPkts++;
+          const nxt = await aIter.next();
+          aPkt = nxt && !nxt.done ? nxt.value : null;
+        }
+        asrc.close();
+      }
+
+      if (onProgress) onProgress(98, 'Packaging edited MP4 file…');
+      await out.finalize();
+      const blob = paged ? paged.toBlob() : new Blob([out.target.buffer], { type: 'video/mp4' });
+      if (!paged && out.target) out.target.buffer = null;
+      if (onProgress) onProgress(100, 'Export complete!');
+      return { blob, dur, ext: 'mp4' };
+    } finally {
+      try { audioInput.dispose(); } catch (_) {}
+      try { input.dispose(); } catch (_) {}
+    }
+  }
+
+  // =========================================================================
+  // Studio UI Rendering & Event Bindings
+  // =========================================================================
+  function getVideoDurationEstimate() {
+    const vid = $id('v');
+    return (vid && Number.isFinite(vid.duration) && vid.duration > 1) ? vid.duration : 180;
+  }
+
+  function updateStatusChrome() {
+    const segs = window._tolaSegsRef ? window._tolaSegsRef() : undefined;
+    const active = hasActiveVisualEdits(segs);
+    const summary = getActiveSummary(segs);
+
+    const badge = $id('veModeBadge');
+    if (badge) {
+      badge.classList.toggle('is-active', active);
+      badge.textContent = active
+        ? ('✨ Edit Active: ' + summary.map((x) => x.label).join(' · '))
+        : '⚡ Zero-Edit (Fast Direct Stream Copy)';
+    }
+    const expPill = $id('veExportModePill');
+    if (expPill) {
+      expPill.textContent = active
+        ? ('🎨 Visual Edit Render MP4 (' + summary.map((x) => x.label).join(' + ') + ') · AAC 192kbps')
+        : '⚡ Direct Stream Copy MP4 (គុណភាពដើម 100% · Export លឿន 2–5s · AAC 192kbps)';
+    }
+
+    const resetBtn = $id('veResetAll');
+    if (resetBtn) resetBtn.hidden = !active;
+
+    const tabActiveMap = {
+      video: hasVideoAdjustments(),
+      blur: hasBlurActive(),
+      logo: hasLogoActive(),
+      banner: hasBannerActive(),
+      sponsor: hasSponsorActive(),
+      sub: hasSubBurnActive()
+    };
+    document.querySelectorAll('.ve-tab[data-ve-tab]').forEach((btn) => {
+      const t = btn.dataset.veTab;
+      btn.classList.toggle('on', state.activeTab === t);
+      btn.classList.toggle('has-active', !!tabActiveMap[t]);
+      btn.setAttribute('aria-selected', state.activeTab === t ? 'true' : 'false');
+    });
+
+    const activePills = $id('veActivePills');
+    if (activePills) {
+      if (!state.activeTab && summary.length) {
+        activePills.hidden = false;
+        activePills.innerHTML = summary.map((s) => `<button type="button" class="ve-apill" data-open-tab="${s.tab}">✓ ${escHtml(s.label)}</button>`).join('');
+        activePills.querySelectorAll('[data-open-tab]').forEach((el) => {
+          el.onclick = () => selectTab(el.dataset.openTab);
+        });
+      } else {
+        activePills.hidden = true;
+      }
+    }
+
+    const colBtn = $id('veToggleCollapse');
+    if (colBtn) {
+      colBtn.textContent = state.activeTab ? '▴' : '▾';
+      colBtn.setAttribute('aria-expanded', state.activeTab ? 'true' : 'false');
+    }
+  }
+
+  function applyAndPersist(rerenderPanel) {
+    saveState();
+    updateStatusChrome();
+    updateLiveStage(true);
+    if (rerenderPanel) renderActivePanel();
+  }
+
+  function renderActivePanel() {
+    const body = $id('vePanelBody');
+    if (!body) return;
+    if (!state.activeTab) {
+      body.hidden = true;
+      body.innerHTML = '';
+      updateStatusChrome();
+      return;
+    }
+    body.hidden = false;
+
+    const tab = state.activeTab;
+    if (tab === 'video') renderVideoPanel(body);
+    else if (tab === 'blur') renderBlurPanel(body);
+    else if (tab === 'logo') renderLogoPanel(body);
+    else if (tab === 'banner') renderBannerPanel(body);
+    else if (tab === 'sponsor') renderSponsorPanel(body);
+    else if (tab === 'sub') renderSubPanel(body);
+    updateStatusChrome();
+  }
+
+  function renderVideoPanel(body) {
+    const v = state.video;
+    body.innerHTML = `
+      <div class="ve-panel-top">
+        <label class="ve-switch-lbl">
+          <input type="checkbox" id="veVidEn" ${v.enabled ? 'checked' : ''} />
+          <span>បើកការកែពណ៌ &amp; ទម្រង់វីដេអូ (Video Adjustments)</span>
+        </label>
+        <button type="button" class="ve-mini-btn" id="veVidReset">↺ Default</button>
+      </div>
+      <div class="ve-grid-2">
+        <div class="ve-field">
+          <label>ពន្លឺ (Brightness) <b id="veBrVal">${v.brightness}%</b></label>
+          <input type="range" id="veBr" min="50" max="150" value="${v.brightness}" />
+        </div>
+        <div class="ve-field">
+          <label>កម្រិតច្បាស់ (Contrast) <b id="veCoVal">${v.contrast}%</b></label>
+          <input type="range" id="veCo" min="50" max="150" value="${v.contrast}" />
+        </div>
+        <div class="ve-field">
+          <label>ពណ៌ស្រស់ (Saturation) <b id="veSaVal">${v.saturation}%</b></label>
+          <input type="range" id="veSa" min="0" max="200" value="${v.saturation}" />
+        </div>
+        <div class="ve-field">
+          <label>ពង្រីក / កាត់គែម (Zoom) <b id="veZmVal">${v.zoom}%</b></label>
+          <input type="range" id="veZm" min="100" max="140" value="${v.zoom}" />
+        </div>
+      </div>
+      <div class="ve-btn-row" style="margin-top:10px;">
+        <button type="button" class="ve-mini-btn ${v.flipH ? 'on' : ''}" id="veFlipBtn">⇄ ត្រឡប់ឆ្វេង-ស្តាំ (Flip H): ${v.flipH ? 'ON' : 'OFF'}</button>
+      </div>
+    `;
+    $id('veVidEn').onchange = (e) => { v.enabled = e.target.checked; applyAndPersist(false); };
+    $id('veVidReset').onclick = () => {
+      state.video = createDefaultState().video;
+      applyAndPersist(true);
+    };
+    const bindSlider = (id, key, valId) => {
+      $id(id).oninput = (e) => {
+        v[key] = Number(e.target.value);
+        v.enabled = true;
+        $id('veVidEn').checked = true;
+        $id(valId).textContent = v[key] + '%';
+        applyAndPersist(false);
+      };
+    };
+    bindSlider('veBr', 'brightness', 'veBrVal');
+    bindSlider('veCo', 'contrast', 'veCoVal');
+    bindSlider('veSa', 'saturation', 'veSaVal');
+    bindSlider('veZm', 'zoom', 'veZmVal');
+    $id('veFlipBtn').onclick = () => {
+      v.flipH = !v.flipH;
+      v.enabled = true;
+      applyAndPersist(true);
+    };
+  }
+
+  function renderBlurPanel(body) {
+    const blur = state.blur;
+    const idx = clamp(blur.selectedIdx, 0, blur.boxes.length - 1);
+    blur.selectedIdx = idx;
+    const box = blur.boxes[idx];
+    body.innerHTML = `
+      <div class="ve-panel-top">
+        <label class="ve-switch-lbl">
+          <input type="checkbox" id="veBlurEn" ${blur.enabled ? 'checked' : ''} />
+          <span>បើកមុខងារ Blur (បាំងអក្សរចិន / ឡូហ្គោដើម)</span>
+        </label>
+        <div class="ve-btn-row">
+          <button type="button" class="ve-mini-btn primary" id="veBlurAdd">+ បន្ថែមប្រអប់ Blur</button>
+          ${blur.boxes.length > 1 ? `<button type="button" class="ve-mini-btn danger" id="veBlurDel">✕ លុប</button>` : ''}
+        </div>
+      </div>
+      <div class="ve-sp-tabs">
+        ${blur.boxes.map((b, i) => `<button type="button" class="ve-mini-btn ${i === idx ? 'on' : ''}" data-blur-sel="${i}">Blur #${i + 1}</button>`).join('')}
+      </div>
+      <div class="ve-btn-row" style="margin-bottom:10px;">
+        <button type="button" class="ve-mini-btn" data-blur-pre="sub">⬇ បាំងអក្សរខាងក្រោម</button>
+        <button type="button" class="ve-mini-btn" data-blur-pre="tl">↖ បាំងឡូហ្គោលើឆ្វេង</button>
+        <button type="button" class="ve-mini-btn" data-blur-pre="tr">↗ បាំងឡូហ្គោលើស្តាំ</button>
+      </div>
+      <div class="ve-grid-2">
+        <div class="ve-field">
+          <label>ឆ្វេង ↔ ស្តាំ (X) <b id="veBxV">${box.x}%</b></label>
+          <input type="range" id="veBx" min="0" max="90" value="${box.x}" />
+        </div>
+        <div class="ve-field">
+          <label>លើ ↕ ក្រោម (Y) <b id="veByV">${box.y}%</b></label>
+          <input type="range" id="veBy" min="0" max="92" value="${box.y}" />
+        </div>
+        <div class="ve-field">
+          <label>ទទឹង (Width) <b id="veBwV">${box.w}%</b></label>
+          <input type="range" id="veBw" min="6" max="100" value="${box.w}" />
+        </div>
+        <div class="ve-field">
+          <label>កម្ពស់ (Height) <b id="veBhV">${box.h}%</b></label>
+          <input type="range" id="veBh" min="4" max="50" value="${box.h}" />
+        </div>
+        <div class="ve-field">
+          <label>កម្រិតព្រិល (Blur) <b id="veBsV">${box.strength}px</b></label>
+          <input type="range" id="veBs" min="4" max="36" value="${box.strength}" />
+        </div>
+        <div class="ve-field">
+          <label>ប្រភេទផ្ទាំង (Style)</label>
+          <select id="veBStyle">
+            <option value="blur" ${box.style === 'blur' ? 'selected' : ''}>Frosted Blur (ព្រិលធម្មជាតិ)</option>
+            <option value="dark" ${box.style === 'dark' ? 'selected' : ''}>Dark Frosted (ព្រិលងងឹត)</option>
+            <option value="solid" ${box.style === 'solid' ? 'selected' : ''}>Solid Cover (បាំងខ្មៅជិត)</option>
+          </select>
+        </div>
+      </div>
+    `;
+    $id('veBlurEn').onchange = (e) => { blur.enabled = e.target.checked; applyAndPersist(false); };
+    $id('veBlurAdd').onclick = () => {
+      blur.enabled = true;
+      blur.boxes.push({ id: Date.now(), x: 68, y: 6, w: 26, h: 12, strength: 16, style: 'blur' });
+      blur.selectedIdx = blur.boxes.length - 1;
+      applyAndPersist(true);
+    };
+    if ($id('veBlurDel')) {
+      $id('veBlurDel').onclick = () => {
+        blur.boxes.splice(idx, 1);
+        blur.selectedIdx = Math.max(0, idx - 1);
+        applyAndPersist(true);
+      };
+    }
+    body.querySelectorAll('[data-blur-sel]').forEach((el) => {
+      el.onclick = () => { blur.selectedIdx = Number(el.dataset.blurSel); renderActivePanel(); };
+    });
+    body.querySelectorAll('[data-blur-pre]').forEach((el) => {
+      el.onclick = () => {
+        const p = el.dataset.blurPre;
+        blur.enabled = true;
+        if (p === 'sub') Object.assign(box, { x: 8, y: 80, w: 84, h: 14 });
+        else if (p === 'tl') Object.assign(box, { x: 3, y: 4, w: 26, h: 12 });
+        else if (p === 'tr') Object.assign(box, { x: 71, y: 4, w: 26, h: 12 });
+        applyAndPersist(true);
+      };
+    });
+    const bindBoxSlider = (id, key, valId, suffix) => {
+      $id(id).oninput = (e) => {
+        box[key] = Number(e.target.value);
+        blur.enabled = true;
+        $id('veBlurEn').checked = true;
+        $id(valId).textContent = box[key] + suffix;
+        applyAndPersist(false);
+      };
+    };
+    bindBoxSlider('veBx', 'x', 'veBxV', '%');
+    bindBoxSlider('veBy', 'y', 'veByV', '%');
+    bindBoxSlider('veBw', 'w', 'veBwV', '%');
+    bindBoxSlider('veBh', 'h', 'veBhV', '%');
+    bindBoxSlider('veBs', 'strength', 'veBsV', 'px');
+    $id('veBStyle').onchange = (e) => { box.style = e.target.value; blur.enabled = true; applyAndPersist(true); };
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+
+  function renderLogoPanel(body) {
+    const l = state.logo;
+    body.innerHTML = `
+      <div class="ve-panel-top">
+        <label class="ve-switch-lbl">
+          <input type="checkbox" id="veLogoEn" ${l.enabled ? 'checked' : ''} />
+          <span>បើកការដាក់ Logo ផ្ទាល់ខ្លួន</span>
+        </label>
+        ${l.dataUrl ? `<button type="button" class="ve-mini-btn danger" id="veLogoClear">✕ ដករូប Logo</button>` : ''}
+      </div>
+      <div class="ve-upload-box">
+        ${l.dataUrl ? `<img src="${l.dataUrl}" class="ve-thumb" alt="Logo" />` : `<span style="font-size:22px;">🖼️</span>`}
+        <div style="flex:1;min-width:140px;">
+          <div style="font-size:12px;font-weight:700;color:var(--ink);">${l.dataUrl ? '✓ បានផ្ទុករូបភាព Logo រួចរាល់' : 'ជ្រើសរើសរូបភាព Logo (PNG / JPG)'}</div>
+          <div style="font-size:11px;color:var(--mute);">ណែនាំ PNG ផ្ទៃថ្លា (Transparent) ដើម្បីមើលទៅស្អាត</div>
+        </div>
+        <label class="ve-mini-btn primary" style="cursor:pointer;">
+          📁 ជ្រើសរូប Logo
+          <input type="file" id="veLogoFile" accept="image/*" hidden />
+        </label>
+      </div>
+      <div class="ve-btn-row" style="margin-bottom:10px;">
+        <button type="button" class="ve-mini-btn ${l.preset === 'tl' ? 'on' : ''}" data-lpos="tl">↖ លើឆ្វេង</button>
+        <button type="button" class="ve-mini-btn ${l.preset === 'tr' ? 'on' : ''}" data-lpos="tr">↗ លើស្តាំ</button>
+        <button type="button" class="ve-mini-btn ${l.preset === 'bl' ? 'on' : ''}" data-lpos="bl">↙ ក្រោមឆ្វេង</button>
+        <button type="button" class="ve-mini-btn ${l.preset === 'br' ? 'on' : ''}" data-lpos="br">↘ ក្រោមស្តាំ</button>
+      </div>
+      <div class="ve-grid-2">
+        <div class="ve-field">
+          <label>ទំហំ Logo (Size) <b id="veLsV">${l.size}%</b></label>
+          <input type="range" id="veLs" min="5" max="45" value="${l.size}" />
+        </div>
+        <div class="ve-field">
+          <label>ភាពច្បាស់ (Opacity) <b id="veLoV">${l.opacity}%</b></label>
+          <input type="range" id="veLo" min="15" max="100" value="${l.opacity}" />
+        </div>
+        <div class="ve-field">
+          <label>ទីតាំង X <b id="veLxV">${l.x}%</b></label>
+          <input type="range" id="veLx" min="0" max="92" value="${l.x}" />
+        </div>
+        <div class="ve-field">
+          <label>ទីតាំង Y <b id="veLyV">${l.y}%</b></label>
+          <input type="range" id="veLy" min="0" max="90" value="${l.y}" />
+        </div>
+      </div>
+    `;
+    $id('veLogoEn').onchange = (e) => { l.enabled = e.target.checked; applyAndPersist(false); };
+    if ($id('veLogoClear')) {
+      $id('veLogoClear').onclick = () => { l.dataUrl = ''; l.enabled = false; applyAndPersist(true); };
+    }
+    $id('veLogoFile').onchange = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      l.dataUrl = await readFileAsDataUrl(f);
+      l.enabled = true;
+      loadImageAsset(l.dataUrl, () => applyAndPersist(true));
+      applyAndPersist(true);
+    };
+    body.querySelectorAll('[data-lpos]').forEach((el) => {
+      el.onclick = () => {
+        const p = el.dataset.lpos;
+        l.preset = p;
+        if (p === 'tl') { l.x = 4; l.y = 5; }
+        else if (p === 'tr') { l.x = Math.max(5, 96 - l.size); l.y = 5; }
+        else if (p === 'bl') { l.x = 4; l.y = 78; }
+        else if (p === 'br') { l.x = Math.max(5, 96 - l.size); l.y = 78; }
+        applyAndPersist(true);
+      };
+    });
+    const bindL = (id, key, valId) => {
+      $id(id).oninput = (e) => {
+        l[key] = Number(e.target.value);
+        if (key === 'x' || key === 'y') l.preset = 'custom';
+        $id(valId).textContent = l[key] + '%';
+        applyAndPersist(false);
+      };
+    };
+    bindL('veLs', 'size', 'veLsV');
+    bindL('veLo', 'opacity', 'veLoV');
+    bindL('veLx', 'x', 'veLxV');
+    bindL('veLy', 'y', 'veLyV');
+  }
+
+  function renderBannerPanel(body) {
+    const b = state.banner;
+    body.innerHTML = `
+      <div class="ve-panel-top">
+        <label class="ve-switch-lbl">
+          <input type="checkbox" id="veBanEn" ${b.enabled ? 'checked' : ''} />
+          <span>បើកផ្ទាំងអក្សរ Banner (លើ / ក្រោមវីដេអូ)</span>
+        </label>
+      </div>
+      <div class="ve-field" style="margin-bottom:10px;">
+        <label>អក្សរផ្ទាំង Banner (ខ្មែរ ឬ English)</label>
+        <input type="text" id="veBanTxt" value="${escHtml(b.text)}" placeholder="ឧ. សូមជួយ Subscribe និង Follow ផេកដើម្បីទស្សនារឿងថ្មីៗ!" />
+      </div>
+      <div class="ve-btn-row" style="margin-bottom:10px;">
+        <button type="button" class="ve-mini-btn ${b.pos === 'top' ? 'on' : ''}" data-bpos="top">⬆ ខាងលើ (Top)</button>
+        <button type="button" class="ve-mini-btn ${b.pos === 'bottom' ? 'on' : ''}" data-bpos="bottom">⬇ ខាងក្រោម (Bottom)</button>
+        <button type="button" class="ve-mini-btn ${b.marquee ? 'on' : ''}" id="veBanMarq">🏃 រត់អក្សរ (Marquee): ${b.marquee ? 'ON' : 'OFF'}</button>
+      </div>
+      <div class="ve-btn-row" style="margin-bottom:10px;">
+        ${['purple', 'gold', 'red', 'emerald', 'dark'].map((st) => `<button type="button" class="ve-mini-btn ${b.bgStyle === st ? 'on' : ''}" data-bst="${st}">${st.toUpperCase()}</button>`).join('')}
+      </div>
+      <div class="ve-grid-2">
+        <div class="ve-field">
+          <label>ទំហំអក្សរ <b id="veBfsV">${b.fontSize}px</b></label>
+          <input type="range" id="veBfs" min="12" max="32" value="${b.fontSize}" />
+        </div>
+        <div class="ve-field">
+          <label>ភាពច្បាស់ផ្ទៃ <b id="veBopV">${b.opacity}%</b></label>
+          <input type="range" id="veBop" min="25" max="100" value="${b.opacity}" />
+        </div>
+      </div>
+    `;
+    $id('veBanEn').onchange = (e) => { b.enabled = e.target.checked; applyAndPersist(false); };
+    $id('veBanTxt').oninput = (e) => {
+      b.text = e.target.value;
+      if (b.text.trim() && !b.enabled) { b.enabled = true; $id('veBanEn').checked = true; }
+      applyAndPersist(false);
+    };
+    body.querySelectorAll('[data-bpos]').forEach((el) => {
+      el.onclick = () => { b.pos = el.dataset.bpos; b.enabled = true; applyAndPersist(true); };
+    });
+    body.querySelectorAll('[data-bst]').forEach((el) => {
+      el.onclick = () => { b.bgStyle = el.dataset.bst; b.enabled = true; applyAndPersist(true); };
+    });
+    $id('veBanMarq').onclick = () => { b.marquee = !b.marquee; applyAndPersist(true); };
+    $id('veBfs').oninput = (e) => { b.fontSize = Number(e.target.value); $id('veBfsV').textContent = b.fontSize + 'px'; applyAndPersist(false); };
+    $id('veBop').oninput = (e) => { b.opacity = Number(e.target.value); $id('veBopV').textContent = b.opacity + '%'; applyAndPersist(false); };
+  }
+
+  function renderSponsorPanel(body) {
+    const sp = state.sponsor;
+    const idx = clamp(sp.selectedIdx, 0, sp.items.length - 1);
+    sp.selectedIdx = idx;
+    const it = sp.items[idx];
+    const durEst = getVideoDurationEstimate();
+    const wins = getSponsorWindows(it, durEst);
+    const vid = $id('v');
+    const curT = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+
+    body.innerHTML = `
+      <div class="ve-panel-top">
+        <label class="ve-switch-lbl">
+          <input type="checkbox" id="veSpEn" ${sp.enabled ? 'checked' : ''} />
+          <span>បើកមុខងារ Sponsor (ដាក់ផ្ទាំងផ្សព្វផ្សាយបានច្រើនដង)</span>
+        </label>
+        <div class="ve-btn-row">
+          <button type="button" class="ve-mini-btn primary" id="veSpAddCard">+ បន្ថែម Sponsor ថ្មី</button>
+          ${sp.items.length > 1 ? `<button type="button" class="ve-mini-btn danger" id="veSpDelCard">✕ លុប</button>` : ''}
+        </div>
+      </div>
+
+      <div class="ve-sp-tabs">
+        ${sp.items.map((x, i) => `<button type="button" class="ve-mini-btn ${i === idx ? 'on' : ''}" data-sp-tab="${i}">📢 ${escHtml(x.name || ('Sponsor #' + (i + 1)))}</button>`).join('')}
+      </div>
+
+      <div class="ve-sp-card">
+        <div class="ve-upload-box">
+          ${it.dataUrl ? `<img src="${it.dataUrl}" class="ve-thumb" alt="Sponsor" />` : `<span style="font-size:22px;">📢</span>`}
+          <div style="flex:1;min-width:140px;">
+            <div style="font-size:12px;font-weight:700;color:var(--ink);">${it.dataUrl ? '✓ បានដាក់រូបភាព Sponsor រួចរាល់' : 'បញ្ចូលរូបភាពផ្ទាំងផ្សព្វផ្សាយ (Poster / Banner PNG/JPG)'}</div>
+            <div style="font-size:11px;color:var(--mute);">អាចដាក់រូបភាព ឬសរសេរអក្សរផ្សព្វផ្សាយខាងក្រោមក៏បាន</div>
+          </div>
+          <div class="ve-btn-row">
+            <label class="ve-mini-btn primary" style="cursor:pointer;">
+              🖼 ជ្រើសរូប Sponsor
+              <input type="file" id="veSpImgFile" accept="image/*" hidden />
+            </label>
+            ${it.dataUrl ? `<button type="button" class="ve-mini-btn danger" id="veSpClearImg">✕</button>` : ''}
+          </div>
+        </div>
+
+        <div class="ve-grid-2" style="margin-bottom:10px;">
+          <div class="ve-field">
+            <label>អក្សរលើផ្ទាំងផ្សព្វផ្សាយ (Optional CTA / Text)</label>
+            <input type="text" id="veSpTxt" value="${escHtml(it.ctaText)}" placeholder="ឧ. 📢 កម្មវិធីពិសេស! ទាក់ទង Telegram @..." />
+          </div>
+          <div class="ve-field">
+            <label>ចលនាបង្ហាញ (Animation) &amp; ពណ៌ផ្ទៃអក្សរ</label>
+            <div style="display:flex;gap:6px;">
+              <select id="veSpAnim" style="flex:1;">
+                <option value="slide" ${it.anim === 'slide' ? 'selected' : ''}>Slide Up (រអិលឡើង)</option>
+                <option value="fade" ${it.anim === 'fade' ? 'selected' : ''}>Fade In/Out (រលូន)</option>
+                <option value="pop" ${it.anim === 'pop' ? 'selected' : ''}>Zoom Pop (លោតច្បាស់)</option>
+                <option value="none" ${it.anim === 'none' ? 'selected' : ''}>Static (ធម្មតា)</option>
+              </select>
+              <input type="color" id="veSpColor" value="${it.badgeBg || '#7c3aed'}" style="width:42px;height:32px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;cursor:pointer;" title="ពណ៌ផ្ទៃអក្សរ Sponsor" />
+            </div>
+          </div>
+        </div>
+
+        <div class="ve-btn-row" style="margin-bottom:10px;">
+          <button type="button" class="ve-mini-btn ${it.posPreset === 'bottom-center' ? 'on' : ''}" data-sp-pos="bottom-center">⬇ ក្រោមកណ្តាល</button>
+          <button type="button" class="ve-mini-btn ${it.posPreset === 'bottom-left' ? 'on' : ''}" data-sp-pos="bottom-left">↙ ក្រោមឆ្វេង</button>
+          <button type="button" class="ve-mini-btn ${it.posPreset === 'bottom-right' ? 'on' : ''}" data-sp-pos="bottom-right">↘ ក្រោមស្តាំ</button>
+          <button type="button" class="ve-mini-btn ${it.posPreset === 'top-center' ? 'on' : ''}" data-sp-pos="top-center">⬆ លើកណ្តាល</button>
+          <button type="button" class="ve-mini-btn ${it.posPreset === 'center' ? 'on' : ''}" data-sp-pos="center">🎯 កណ្តាលអេក្រង់</button>
+        </div>
+
+        <div class="ve-grid-2" style="margin-bottom:12px;">
+          <div class="ve-field">
+            <label>ទំហំផ្ទាំង (Width) <b id="veSpWV">${it.widthPct}%</b></label>
+            <input type="range" id="veSpW" min="16" max="92" value="${it.widthPct}" />
+          </div>
+          <div class="ve-field">
+            <label>ភាពច្បាស់ (Opacity) <b id="veSpOV">${it.opacity}%</b></label>
+            <input type="range" id="veSpO" min="20" max="100" value="${it.opacity}" />
+          </div>
+          <div class="ve-field">
+            <label>ទីតាំង X <b id="veSpXV">${it.x}%</b></label>
+            <input type="range" id="veSpX" min="10" max="90" value="${it.x}" />
+          </div>
+          <div class="ve-field">
+            <label>ទីតាំង Y <b id="veSpYV">${it.y}%</b></label>
+            <input type="range" id="veSpY" min="10" max="90" value="${it.y}" />
+          </div>
+        </div>
+
+        <!-- MULTI-APPEARANCE SCHEDULER -->
+        <div style="border-top:1px solid rgba(168,85,247,0.28);padding-top:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+            <span style="font-size:12px;font-weight:800;color:#e9d5ff;">🕒 ជម្រើសដាក់ផ្ទាំងផ្សព្វផ្សាយច្រើនដង (${wins.length} ដង)</span>
+            <div class="ve-btn-row">
+              <button type="button" class="ve-mini-btn ${it.scheduleMode === 'repeat' ? 'on' : ''}" id="veModeRepeat">🔁 លោតស្វ័យប្រវត្តិ (Auto Repeat)</button>
+              <button type="button" class="ve-mini-btn ${it.scheduleMode === 'custom' ? 'on' : ''}" id="veModeCustom">⏱️ កំណត់ម៉ោងច្រើនដង (Custom Slots)</button>
+            </div>
+          </div>
+
+          ${it.scheduleMode === 'repeat' ? `
+            <div class="ve-grid-2">
+              <div class="ve-field">
+                <label>ចាប់ផ្តើមបង្ហាញពី (វិនាទី)</label>
+                <input type="number" id="veSpRepStart" min="0" step="1" value="${it.repeatStart}" />
+              </div>
+              <div class="ve-field">
+                <label>បង្ហាញឡើងវិញរៀងរាល់ (វិនាទី)</label>
+                <input type="number" id="veSpRepEvery" min="2" step="1" value="${it.repeatEvery}" />
+              </div>
+              <div class="ve-field">
+                <label>រយៈពេលបង្ហាញម្តងៗ (វិនាទី)</label>
+                <input type="number" id="veSpRepDur" min="1" step="0.5" value="${it.repeatDur}" />
+              </div>
+              <div class="ve-field">
+                <label>ចំនួនដងអតិបរមា (0 = ដល់ចប់វីដេអូ)</label>
+                <input type="number" id="veSpRepCount" min="0" max="200" step="1" value="${it.repeatCount}" />
+              </div>
+            </div>
+          ` : `
+            <div class="ve-btn-row" style="margin-bottom:8px;">
+              <button type="button" class="ve-mini-btn primary" id="veSpAddSlot">+ បន្ថែមម៉ោងបង្ហាញ</button>
+              <button type="button" class="ve-mini-btn" id="veSpPreset3">✨ ដើម + កណ្តាល + ចុង (3 ដង)</button>
+              <button type="button" class="ve-mini-btn" id="veSpPresetFull">♾️ បង្ហាញរហូតពេញវីដេអូ</button>
+            </div>
+            <div class="ve-slot-list">
+              ${it.slots.map((sl, si) => {
+                const st = Math.max(0, Number(sl.start) || 0);
+                const du = Math.max(0.5, Number(sl.dur) || 5);
+                const isLive = curT >= st && curT <= (st + du);
+                return `
+                  <div class="ve-slot-row ${isLive ? 'live' : ''}" data-slot-idx="${si}" data-st="${st}" data-en="${st + du}">
+                    <div class="ve-field">
+                      <label>ចាប់ពី (ម:វ)</label>
+                      <input type="text" data-slot-start="${si}" value="${fmtSec(st)}" />
+                    </div>
+                    <div class="ve-field">
+                      <label>រយៈពេល (វិនាទី)</label>
+                      <input type="number" min="0.5" step="0.5" data-slot-dur="${si}" value="${du}" />
+                    </div>
+                    <button type="button" class="ve-mini-btn" data-slot-jump="${st}" title="Preview at ${fmtSec(st)}">▶</button>
+                    ${it.slots.length > 1 ? `<button type="button" class="ve-mini-btn danger" data-slot-del="${si}">✕</button>` : '<span></span>'}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+
+          <div class="ve-tl-chips">
+            ${wins.slice(0, 16).map((w, wi) => `
+              <button type="button" class="ve-tl-chip ${curT >= w.start && curT <= w.end ? 'live' : ''}" data-sp-win="${wi}" data-st="${w.start}" data-en="${w.end}" title="ចុចដើម្បីលោតទៅមើល Preview">
+                #${wi + 1}: ${fmtSec(w.start)}–${fmtSec(w.end)}
+              </button>
+            `).join('')}
+            ${wins.length > 16 ? `<span class="ve-tl-chip">+${wins.length - 16} more</span>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Event bindings for Sponsor
+    $id('veSpEn').onchange = (e) => { sp.enabled = e.target.checked; applyAndPersist(false); };
+    $id('veSpAddCard').onclick = () => {
+      sp.enabled = true;
+      sp.items.push(createDefaultSponsorItem(sp.items.length + 1));
+      sp.selectedIdx = sp.items.length - 1;
+      applyAndPersist(true);
+    };
+    if ($id('veSpDelCard')) {
+      $id('veSpDelCard').onclick = () => {
+        sp.items.splice(idx, 1);
+        sp.selectedIdx = Math.max(0, idx - 1);
+        applyAndPersist(true);
+      };
+    }
+    body.querySelectorAll('[data-sp-tab]').forEach((el) => {
+      el.onclick = () => { sp.selectedIdx = Number(el.dataset.spTab); renderActivePanel(); };
+    });
+    $id('veSpImgFile').onchange = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      it.dataUrl = await readFileAsDataUrl(f);
+      sp.enabled = true;
+      loadImageAsset(it.dataUrl, () => applyAndPersist(true));
+      applyAndPersist(true);
+    };
+    if ($id('veSpClearImg')) {
+      $id('veSpClearImg').onclick = () => { it.dataUrl = ''; applyAndPersist(true); };
+    }
+    $id('veSpTxt').oninput = (e) => {
+      it.ctaText = e.target.value;
+      if (it.ctaText.trim() && !sp.enabled) { sp.enabled = true; $id('veSpEn').checked = true; }
+      applyAndPersist(false);
+    };
+    $id('veSpAnim').onchange = (e) => { it.anim = e.target.value; applyAndPersist(false); };
+    $id('veSpColor').oninput = (e) => { it.badgeBg = e.target.value; applyAndPersist(false); };
+
+    body.querySelectorAll('[data-sp-pos]').forEach((el) => {
+      el.onclick = () => {
+        const p = el.dataset.spPos;
+        it.posPreset = p;
+        if (p === 'bottom-center') { it.x = 50; it.y = 78; }
+        else if (p === 'bottom-left') { it.x = 24; it.y = 78; }
+        else if (p === 'bottom-right') { it.x = 76; it.y = 78; }
+        else if (p === 'top-center') { it.x = 50; it.y = 18; }
+        else if (p === 'center') { it.x = 50; it.y = 50; }
+        sp.enabled = true;
+        applyAndPersist(true);
+      };
+    });
+
+    const bindSpSlider = (id, key, valId) => {
+      $id(id).oninput = (e) => {
+        it[key] = Number(e.target.value);
+        if (key === 'x' || key === 'y') it.posPreset = 'custom';
+        $id(valId).textContent = it[key] + '%';
+        applyAndPersist(false);
+      };
+    };
+    bindSpSlider('veSpW', 'widthPct', 'veSpWV');
+    bindSpSlider('veSpO', 'opacity', 'veSpOV');
+    bindSpSlider('veSpX', 'x', 'veSpXV');
+    bindSpSlider('veSpY', 'y', 'veSpYV');
+
+    $id('veModeRepeat').onclick = () => { it.scheduleMode = 'repeat'; applyAndPersist(true); };
+    $id('veModeCustom').onclick = () => { it.scheduleMode = 'custom'; applyAndPersist(true); };
+
+    if (it.scheduleMode === 'repeat') {
+      const bindRep = (id, key, minVal) => {
+        $id(id).oninput = (e) => {
+          it[key] = Math.max(minVal, Number(e.target.value) || 0);
+          saveState();
+          updateStatusChrome();
+          updateLiveStage(true);
+          // Re-sync timeline chips without stealing input focus
+          const chipsWrap = body.querySelector('.ve-tl-chips');
+          if (chipsWrap) {
+            const wList = getSponsorWindows(it, getVideoDurationEstimate());
+            const vEl = $id('v');
+            const nowT = vEl ? vEl.currentTime : 0;
+            chipsWrap.innerHTML = wList.slice(0, 16).map((w, wi) => `
+              <button type="button" class="ve-tl-chip ${nowT >= w.start && nowT <= w.end ? 'live' : ''}" data-sp-win="${wi}" data-st="${w.start}" data-en="${w.end}">
+                #${wi + 1}: ${fmtSec(w.start)}–${fmtSec(w.end)}
+              </button>
+            `).join('') + (wList.length > 16 ? `<span class="ve-tl-chip">+${wList.length - 16} more</span>` : '');
+            bindChipJumpClicks(body);
+          }
+        };
+      };
+      bindRep('veSpRepStart', 'repeatStart', 0);
+      bindRep('veSpRepEvery', 'repeatEvery', 2);
+      bindRep('veSpRepDur', 'repeatDur', 1);
+      bindRep('veSpRepCount', 'repeatCount', 0);
+    } else {
+      $id('veSpAddSlot').onclick = () => {
+        const last = it.slots[it.slots.length - 1];
+        const nextStart = last ? (Number(last.start) + 30) : 5;
+        it.slots.push({ start: nextStart, dur: last ? last.dur : 6 });
+        sp.enabled = true;
+        applyAndPersist(true);
+      };
+      $id('veSpPreset3').onclick = () => {
+        const d = getVideoDurationEstimate();
+        it.slots = [
+          { start: Math.min(3, Math.round(d * 0.05)), dur: 6 },
+          { start: Math.max(10, Math.round(d * 0.48)), dur: 6 },
+          { start: Math.max(18, Math.round(d - 8)), dur: 6 }
+        ];
+        sp.enabled = true;
+        applyAndPersist(true);
+      };
+      $id('veSpPresetFull').onclick = () => {
+        const d = Math.max(60, Math.ceil(getVideoDurationEstimate()));
+        it.slots = [{ start: 0, dur: d }];
+        sp.enabled = true;
+        applyAndPersist(true);
+      };
+      body.querySelectorAll('[data-slot-start]').forEach((el) => {
+        el.onchange = (e) => {
+          const i = Number(el.dataset.slotStart);
+          it.slots[i].start = parseTimeInput(e.target.value);
+          applyAndPersist(true);
+        };
+      });
+      body.querySelectorAll('[data-slot-dur]').forEach((el) => {
+        el.onchange = (e) => {
+          const i = Number(el.dataset.slotDur);
+          it.slots[i].dur = Math.max(0.5, Number(e.target.value) || 5);
+          applyAndPersist(true);
+        };
+      });
+      body.querySelectorAll('[data-slot-del]').forEach((el) => {
+        el.onclick = () => {
+          it.slots.splice(Number(el.dataset.slotDel), 1);
+          applyAndPersist(true);
+        };
+      });
+      body.querySelectorAll('[data-slot-jump]').forEach((el) => {
+        el.onclick = () => jumpVideoTo(Number(el.dataset.slotJump));
+      });
+    }
+    bindChipJumpClicks(body);
+  }
+
+  function jumpVideoTo(sec) {
+    const vid = $id('v');
+    if (vid && vid.src) {
+      vid.currentTime = Math.max(0, sec + 0.15);
+      updateLiveStage(true);
+    }
+  }
+
+  function bindChipJumpClicks(container) {
+    container.querySelectorAll('.ve-tl-chip[data-st]').forEach((el) => {
+      el.onclick = () => jumpVideoTo(Number(el.dataset.st));
+    });
+  }
+
+  function renderSubPanel(body) {
+    const s = state.sub;
+    body.innerHTML = `
+      <div class="ve-panel-top">
+        <label class="ve-switch-lbl">
+          <input type="checkbox" id="veSubBurn" ${s.burn ? 'checked' : ''} />
+          <span>🔥 ដាក់អក្សរខ្មែររត់ក្នុងវីដេអូពេល Export (Burn Khmer Subtitles)</span>
+        </label>
+      </div>
+      <p style="font-size:11.5px;color:var(--mute);margin:0 0 10px;line-height:1.5;">
+        បើបិទ (Default) ការ Export នឹងប្រើ <b>Direct Stream Copy</b> លឿន 2–5 វិនាទី។ បើបើក ម៉ាស៊ីននឹងគូរអក្សរខ្មែររត់ជាប់ក្នុងវីដេអូ MP4 ដោយមិនឱ្យដាច់អក្សរឡើយ។
+      </p>
+      <div class="ve-grid-2">
+        <div class="ve-field">
+          <label>ទំហំអក្សរខ្មែរ <b id="veSubSzV">${s.fontSize}px</b></label>
+          <input type="range" id="veSubSz" min="14" max="34" value="${s.fontSize}" />
+        </div>
+        <div class="ve-field">
+          <label>កម្ពស់ពីបាតវីដេអូ <b id="veSubBtV">${s.bottomPct}%</b></label>
+          <input type="range" id="veSubBt" min="3" max="30" value="${s.bottomPct}" />
+        </div>
+      </div>
+      <div class="ve-btn-row" style="margin-top:10px;">
+        <button type="button" class="ve-mini-btn ${s.color === '#ffffff' ? 'on' : ''}" data-scol="#ffffff">⚪ ពណ៌ស</button>
+        <button type="button" class="ve-mini-btn ${s.color === '#facc15' ? 'on' : ''}" data-scol="#facc15">🟡 ពណ៌លឿង</button>
+        <button type="button" class="ve-mini-btn ${s.bgPill ? 'on' : ''}" id="veSubPill">⬛ ផ្ទៃខ្មៅពីក្រោយ: ${s.bgPill ? 'ON' : 'OFF'}</button>
+      </div>
+    `;
+    $id('veSubBurn').onchange = (e) => { s.burn = e.target.checked; applyAndPersist(false); };
+    $id('veSubSz').oninput = (e) => { s.fontSize = Number(e.target.value); $id('veSubSzV').textContent = s.fontSize + 'px'; applyAndPersist(false); };
+    $id('veSubBt').oninput = (e) => { s.bottomPct = Number(e.target.value); $id('veSubBtV').textContent = s.bottomPct + '%'; applyAndPersist(false); };
+    body.querySelectorAll('[data-scol]').forEach((el) => {
+      el.onclick = () => { s.color = el.dataset.scol; applyAndPersist(true); };
+    });
+    $id('veSubPill').onclick = () => { s.bgPill = !s.bgPill; applyAndPersist(true); };
+  }
+
+  function selectTab(tab) {
+    state.activeTab = (state.activeTab === tab) ? null : tab;
+    saveState();
+    renderActivePanel();
+    updateLiveStage(true);
+  }
+
+  function init() {
+    loadState();
+    document.querySelectorAll('.ve-tab[data-ve-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => selectTab(btn.dataset.veTab));
+    });
+    const colBtn = $id('veToggleCollapse');
+    if (colBtn) {
+      colBtn.addEventListener('click', () => {
+        if (state.activeTab) selectTab(state.activeTab);
+        else selectTab('sponsor');
+      });
+    }
+    const resetAllBtn = $id('veResetAll');
+    if (resetAllBtn) {
+      resetAllBtn.addEventListener('click', () => {
+        const keepTab = state.activeTab;
+        state = createDefaultState();
+        state.activeTab = keepTab;
+        applyAndPersist(true);
+      });
+    }
+    const vid = $id('v');
+    if (vid) {
+      ['timeupdate', 'seeked', 'play', 'loadedmetadata'].forEach((ev) => {
+        vid.addEventListener(ev, () => updateLiveStage(ev !== 'timeupdate'));
+      });
+    }
+    renderActivePanel();
+    updateLiveStage(true);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+  window.TolaVideoEditor = {
+    getState: () => state,
+    hasActiveVisualEdits,
+    getActiveSummary,
+    getSponsorWindows,
+    evalSponsorAt,
+    compositeFrame,
+    exportEditedVideo,
+    refreshUI: () => { updateStatusChrome(); updateLiveStage(true); },
+    setStateForTest: (patch) => {
+      Object.assign(state, patch);
+      applyAndPersist(true);
+    }
+  };
+})();

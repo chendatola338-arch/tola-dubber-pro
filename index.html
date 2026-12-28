@@ -231,10 +231,63 @@
           </div>
           <input type="file" id="file" accept="video/*" hidden="" />
           <div class="stage" id="stage" hidden="">
-            <video id="v" controls="" playsinline="" preload="auto">
-            </video>
+            <div class="stage-vp" id="stageVp">
+              <video id="v" controls="" playsinline="" preload="auto">
+              </video>
+              <div id="veOverlay" class="ve-overlay" aria-hidden="true"></div>
+            </div>
             <div id="cap">
             </div>
+          </div>
+          <!-- Video Editor & Multi-Sponsor Studio -->
+          <div class="ve-studio" id="veStudio">
+            <div class="ve-head">
+              <div class="ve-head-left">
+                <span class="ve-head-ico" aria-hidden="true">🎬</span>
+                <div>
+                  <div class="ve-head-title">Edit វីដេអូ &amp; ដាក់ Sponsor</div>
+                  <div class="ve-head-sub" id="veModeBadge">⚡ Zero-Edit (Fast Direct Copy)</div>
+                </div>
+              </div>
+              <div class="ve-head-actions">
+                <button type="button" class="ve-reset-btn" id="veResetAll" hidden="" title="Reset all visual edits">↺ Reset</button>
+                <button type="button" class="ve-collapse-btn" id="veToggleCollapse" aria-expanded="false" title="Toggle editor panel">▾</button>
+              </div>
+            </div>
+            <div class="ve-tabs" id="veTabs" role="tablist" aria-label="Video Editor Options">
+              <button type="button" class="ve-tab" data-ve-tab="video" role="tab" aria-selected="false">
+                <span class="ve-dot ve-dot-video" id="veDot-video"></span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg>
+                <span>Video</span>
+              </button>
+              <button type="button" class="ve-tab" data-ve-tab="blur" role="tab" aria-selected="false">
+                <span class="ve-dot ve-dot-blur" id="veDot-blur"></span>
+                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="7" height="7" rx="1.8"/><rect x="13" y="4" width="7" height="7" rx="1.8" opacity=".65"/><rect x="4" y="13" width="7" height="7" rx="1.8" opacity=".65"/><rect x="13" y="13" width="7" height="7" rx="1.8" opacity=".9"/></svg>
+                <span>Blur</span>
+              </button>
+              <button type="button" class="ve-tab" data-ve-tab="logo" role="tab" aria-selected="false">
+                <span class="ve-dot ve-dot-logo" id="veDot-logo"></span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5" fill="currentColor"/><path d="M21 15l-5-4.5L7 20"/></svg>
+                <span>Logo</span>
+              </button>
+              <button type="button" class="ve-tab" data-ve-tab="banner" role="tab" aria-selected="false">
+                <span class="ve-dot ve-dot-banner" id="veDot-banner"></span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="14" height="12" rx="2"/><path d="M16.5 10l5-3v10l-5-3z"/></svg>
+                <span>Banner</span>
+              </button>
+              <button type="button" class="ve-tab ve-tab-sponsor" data-ve-tab="sponsor" role="tab" aria-selected="false">
+                <span class="ve-dot ve-dot-sponsor" id="veDot-sponsor"></span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15 9.5a4 4 0 0 1 0 5"/><path d="M18.5 7a7.5 7.5 0 0 1 0 10"/></svg>
+                <span>Sponsor</span>
+              </button>
+              <button type="button" class="ve-tab" data-ve-tab="sub" role="tab" aria-selected="false">
+                <span class="ve-dot ve-dot-sub" id="veDot-sub"></span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 13h4m2 0h4M7 16h7"/></svg>
+                <span>Sub</span>
+              </button>
+            </div>
+            <div class="ve-active-pills" id="veActivePills" hidden=""></div>
+            <div class="ve-panel-wrap" id="vePanelBody" hidden=""></div>
           </div>
           <div class="ctrl">
             <div class="bgm-panel">
@@ -273,7 +326,7 @@
                 </button>
               </div>
               <div class="sub-burn-row">
-                <span class="tag sub-burn-note">⚡ Direct Stream Copy MP4 (គុណភាពដើម 100% · Export លឿន 2–5s · AAC 192kbps)</span>
+                <span class="tag sub-burn-note" id="veExportModePill">⚡ Direct Stream Copy MP4 (គុណភាពដើម 100% · Export លឿន 2–5s · AAC 192kbps)</span>
               </div>
             </div>
             <div class="cta-split" id="goWrap">
@@ -1163,7 +1216,8 @@ Hello everyone, welcome back.">
 
   <div class="toast" id="toast">
   </div>
-  <script src="app.js?v=nisay_key_v77"></script>
+  <script src="video-editor.js?v=1"></script>
+  <script src="app.js?v=nisay_key_v78"></script>
   <script src="festive-snow.js?v=1" defer></script>
   <script src="pwa-install.js?v=4" defer></script>
   <script>

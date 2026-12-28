@@ -2276,3 +2276,454 @@ input, select, textarea { font-size: 16px; }
     opacity: 0;
   }
 }
+
+/* ============================================================
+   Video Editor & Multi-Sponsor Studio + Live Stage Overlays
+   ============================================================ */
+.stage-vp {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #000;
+}
+#cap {
+  z-index: 8;
+}
+.ve-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 5;
+}
+.ve-ov-blur {
+  position: absolute;
+  border-radius: 6px;
+  transition: box-shadow 0.15s ease;
+}
+.ve-ov-blur.editing {
+  outline: 1.5px dashed rgba(250, 204, 21, 0.85);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+}
+.ve-ov-banner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 12px;
+  text-align: center;
+  font-family: "Noto Sans Khmer", "Khmer OS", Inter, sans-serif;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow: hidden;
+  white-space: nowrap;
+  z-index: 6;
+}
+.ve-ov-logo {
+  position: absolute;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 7;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+}
+.ve-ov-sponsor {
+  position: absolute;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 0.25s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.ve-ov-sponsor img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+.ve-ov-sponsor-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  font-family: "Noto Sans Khmer", "Khmer OS", Inter, sans-serif;
+  font-weight: 800;
+  color: #fff;
+  text-align: center;
+  line-height: 1.35;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.ve-studio {
+  margin-top: 14px;
+  background: rgba(10, 14, 34, 0.86);
+  border: 1px solid rgba(170, 179, 208, 0.16);
+  border-radius: 18px;
+  padding: 12px 13px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+:root[data-theme="light"] .ve-studio {
+  background: rgba(246, 248, 255, 0.94);
+}
+.ve-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ve-head-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+}
+.ve-head-left > div {
+  min-width: 0;
+  flex: 1;
+}
+.ve-head-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(139, 43, 255, 0.26), rgba(0, 207, 255, 0.22));
+  border: 1px solid rgba(0, 229, 255, 0.28);
+  font-size: 15px;
+  flex-shrink: 0;
+}
+.ve-head-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.25;
+}
+.ve-head-sub {
+  font-size: 11px;
+  color: var(--mute);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ve-head-sub.is-active {
+  color: #bef264;
+  font-weight: 700;
+}
+.ve-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ve-reset-btn,
+.ve-collapse-btn {
+  border: 1px solid rgba(170, 179, 208, 0.2);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+  border-radius: 9px;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s;
+}
+.ve-reset-btn:hover,
+.ve-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(0, 229, 255, 0.45);
+}
+
+.ve-tabs {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+}
+.ve-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 4px 8px;
+  border-radius: 13px;
+  background: rgba(20, 25, 48, 0.88);
+  border: 1.5px solid rgba(170, 179, 208, 0.14);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+  user-select: none;
+}
+:root[data-theme="light"] .ve-tab {
+  background: rgba(255, 255, 255, 0.9);
+  color: #334155;
+}
+.ve-tab svg {
+  width: 19px;
+  height: 19px;
+  opacity: 0.88;
+}
+.ve-tab:hover {
+  border-color: rgba(139, 92, 246, 0.5);
+  color: #fff;
+  transform: translateY(-1px);
+}
+.ve-tab.on {
+  background: linear-gradient(180deg, rgba(163, 230, 53, 0.16), rgba(101, 163, 13, 0.08));
+  border-color: #bef264;
+  color: #d9f99d;
+  box-shadow: 0 0 18px rgba(163, 230, 53, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.ve-tab-sponsor.on {
+  background: linear-gradient(180deg, rgba(190, 242, 100, 0.19), rgba(132, 204, 22, 0.09));
+  border-color: #d9f99d;
+  color: #ecfccb;
+  box-shadow: 0 0 22px rgba(190, 242, 100, 0.28);
+}
+.ve-dot {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  opacity: 0.24;
+  transition: opacity 0.2s, transform 0.2s, box-shadow 0.2s;
+}
+.ve-tab.has-active .ve-dot {
+  opacity: 1;
+  transform: scale(1.18);
+}
+.ve-dot-video { background: #f97316; box-shadow: 0 0 8px #f97316; }
+.ve-dot-blur { background: #eab308; box-shadow: 0 0 8px #eab308; }
+.ve-dot-logo { background: #bef264; box-shadow: 0 0 8px #bef264; }
+.ve-dot-banner { background: #a3e635; box-shadow: 0 0 8px #a3e635; }
+.ve-dot-sponsor { background: #a855f7; box-shadow: 0 0 8px #a855f7; }
+.ve-dot-sub { background: #00e5ff; box-shadow: 0 0 8px #00e5ff; }
+
+.ve-active-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+.ve-apill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.16);
+  border: 1px solid rgba(168, 85, 247, 0.42);
+  color: #e9d5ff;
+  cursor: pointer;
+}
+
+.ve-panel-wrap {
+  margin-top: 11px;
+  padding: 13px 13px 14px;
+  border-radius: 14px;
+  background: rgba(5, 8, 23, 0.72);
+  border: 1px solid rgba(170, 179, 208, 0.14);
+}
+:root[data-theme="light"] .ve-panel-wrap {
+  background: rgba(255, 255, 255, 0.96);
+}
+.ve-panel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 11px;
+  border-bottom: 1px solid rgba(170, 179, 208, 0.12);
+}
+.ve-switch-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+.ve-switch-lbl input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #a855f7;
+  cursor: pointer;
+}
+.ve-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.ve-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ve-field label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mute);
+}
+.ve-field label b {
+  color: var(--acc3);
+  font-family: 'Space Grotesk', Inter, monospace;
+}
+.ve-field input[type="range"] {
+  width: 100%;
+  accent-color: #00e5ff;
+  cursor: pointer;
+}
+.ve-field input[type="text"],
+.ve-field input[type="number"],
+.ve-field select {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(170, 179, 208, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.ve-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ve-mini-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(170, 179, 208, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.ve-mini-btn:hover {
+  border-color: rgba(0, 229, 255, 0.5);
+  background: rgba(0, 229, 255, 0.12);
+}
+.ve-mini-btn.on {
+  border-color: #bef264;
+  background: rgba(190, 242, 100, 0.16);
+  color: #ecfccb;
+}
+.ve-mini-btn.primary {
+  background: linear-gradient(135deg, #8b2bff, #00cfff);
+  border-color: transparent;
+  color: #fff;
+}
+.ve-mini-btn.danger {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+/* Sponsor Card & Multi-Schedule Slots */
+.ve-sp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.ve-sp-card {
+  border: 1px solid rgba(168, 85, 247, 0.32);
+  background: linear-gradient(180deg, rgba(168, 85, 247, 0.08), rgba(15, 23, 42, 0.45));
+  border-radius: 12px;
+  padding: 11px;
+}
+.ve-upload-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px dashed rgba(0, 229, 255, 0.42);
+  background: rgba(0, 207, 255, 0.06);
+  margin-bottom: 10px;
+}
+.ve-thumb {
+  width: 54px;
+  height: 38px;
+  border-radius: 7px;
+  object-fit: cover;
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.ve-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+}
+.ve-slot-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(170, 179, 208, 0.14);
+}
+.ve-slot-row.live {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.12);
+}
+.ve-tl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.ve-tl-chip {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.15);
+  color: #e9d5ff;
+  cursor: pointer;
+}
+.ve-tl-chip.live {
+  background: rgba(34, 197, 94, 0.28);
+  border-color: #4ade80;
+  color: #bbf7d0;
+}
+
+@media (max-width: 600px) {
+  .ve-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .ve-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .ve-slot-row {
+    grid-template-columns: 1fr 1fr auto auto;
+  }
+}
