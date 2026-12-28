@@ -2576,31 +2576,29 @@ async function listenNisay(resumed) {
       }
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const startWithProxy = attempt === 0
-          ? (preferredSttRoute === 'proxy')
-          : (attempt % 2 === 1 ? preferredSttRoute !== 'proxy' : preferredSttRoute === 'proxy');
+        // On attempt 0, race two independent Cloudflare proxy connections (both avoid mobile ISP stalls
+        // against api.nisay.store while escaping any stalled upstream worker at 9s). Try direct on later attempts.
+        const startWithProxy = attempt < 2 ? true : (attempt % 2 === 0);
         const primaryUrl = startWithProxy ? proxySttUrl : directSttUrl;
-        const backupUrl = startWithProxy ? directSttUrl : proxySttUrl;
-        // Upstream load balancer drops/stalls ~40% of sockets while healthy ones reply in 2-12s:
-        // silently hedge at 11s on the alternate route so stalled sockets never burn 48s waiting
+        const backupUrl = attempt === 0 ? proxySttUrl : (startWithProxy ? directSttUrl : proxySttUrl);
         const primaryTimeoutMs = modelId === 'gemini-4-helium-stt'
           ? (startWithProxy ? 92000 : 180000)
-          : (attempt === 0 ? 28000 : 36000);
+          : (attempt === 0 ? 24000 : 32000);
         const backupTimeoutMs = modelId === 'gemini-4-helium-stt'
-          ? (!startWithProxy ? 92000 : 180000)
-          : 24000;
-        const hedgeMs = modelId === 'gemini-4-helium-stt' ? 35000 : 11000;
+          ? (backupUrl === proxySttUrl ? 92000 : 180000)
+          : 20000;
+        const hedgeMs = modelId === 'gemini-4-helium-stt' ? 35000 : 9000;
 
         try {
           return await raceHedgedRequest(
             async (sig) => {
               const segsOut = await callSttEndpoint(primaryUrl, false, modelId, chunkFile, requestId, primaryTimeoutMs, sig);
-              preferredSttRoute = startWithProxy ? 'proxy' : 'direct';
+              if (attempt > 0) preferredSttRoute = primaryUrl === proxySttUrl ? 'proxy' : 'direct';
               return segsOut;
             },
             async (sig) => {
               const segsOut = await callSttEndpoint(backupUrl, false, modelId, chunkFile, requestId, backupTimeoutMs, sig);
-              preferredSttRoute = startWithProxy ? 'direct' : 'proxy';
+              if (attempt > 0) preferredSttRoute = backupUrl === proxySttUrl ? 'proxy' : 'direct';
               return segsOut;
             },
             hedgeMs
@@ -2608,9 +2606,9 @@ async function listenNisay(resumed) {
         } catch (err) {
           if (err && err.fatal) throw err;
           if (attempt + 1 < maxAttempts) {
-            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : 0.35;
-            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 200), 8000);
-            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — switching route…', 'w');
+            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : 0.25;
+            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 150), 8000);
+            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — retrying fast…', 'w');
             await sleep(waitMs);
           }
         }
@@ -2621,7 +2619,7 @@ async function listenNisay(resumed) {
 
   const allCues = [];
   if (a && a.total > 0) {
-    // Use 30s chunks with 2 staggered workers (fast ~5s/pair without saturating upstream queue)
+    // Use 30s chunks with 3 staggered workers + 9s proxy-to-proxy hedge (~13s for 3.5 min audio)
     const rawTotal = a.total;
     const rawPcms = new Array(rawTotal);
     const groupSize = 1;
@@ -2630,7 +2628,7 @@ async function listenNisay(resumed) {
       groups.push({ startIdx: gStart, count: Math.min(groupSize, rawTotal - gStart), offsetSec: gStart * a.CHs });
     }
     const totalChunks = groups.length;
-    const CHUNK_CONC = Math.min(2, totalChunks);
+    const CHUNK_CONC = Math.min(3, totalChunks);
     log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' staggered streams)…');
 
     const pcmChunks = new Array(totalChunks);
@@ -2717,7 +2715,7 @@ async function listenNisay(resumed) {
     };
 
     await Promise.all(Array.from({ length: CHUNK_CONC }, async (_, workerIdx) => {
-      if (workerIdx > 0) await sleep(800 * workerIdx);
+      if (workerIdx > 0) await sleep(600 * workerIdx);
       while (true) {
         const k = await extractNext();
         if (k === -1) break;
@@ -3214,8 +3212,8 @@ async function translateNisay() {
     const proxyTranslateUrl = 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/translate?key=' + encodeURIComponent(nisayKey);
     const routes = [
       { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[0], timeout: 22000 },
-      { type: 'chat', url: directChatUrl, useAuth: false, model: modelOrder[0], timeout: 22000 },
       { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[1] || 'gpt-6.3-astra', timeout: 22000 },
+      { type: 'chat', url: directChatUrl, useAuth: false, model: modelOrder[0], timeout: 22000 },
       { type: 'translate', url: proxyTranslateUrl, useAuth: false, model: modelOrder[0], timeout: 24000 },
       { type: 'translate', url: directTranslateUrl, useAuth: false, model: modelOrder[0], timeout: 24000 }
     ];
