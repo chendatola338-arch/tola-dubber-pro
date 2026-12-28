@@ -2569,36 +2569,48 @@ async function listenNisay(resumed) {
       const modelId = sttModelChain[mIdx];
       // Keep the SAME X-Request-Id across same-model retries so resumable 503 jobs continue cleanly!
       const requestId = makeSttRequestId();
-      const maxAttempts = modelId === 'nisay-transcribe' ? 4 : (mIdx === 0 ? 2 : 1);
+      const maxAttempts = modelId === 'nisay-transcribe' ? 3 : (mIdx === 0 ? 2 : 1);
 
       if (mIdx > 0) {
         blog('↻ ' + (partLabel || 'Audio') + ': failing back to NISAY Transcribe…', 'w');
       }
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const useProxy = attempt === 0
+        const startWithProxy = attempt === 0
           ? (preferredSttRoute === 'proxy')
           : (attempt % 2 === 1 ? preferredSttRoute !== 'proxy' : preferredSttRoute === 'proxy');
-        const targetUrl = useProxy ? proxySttUrl : directSttUrl;
-        // Abort hung sockets fast before iOS Safari / Cloudflare limits while staying responsive
-        const timeoutMs = modelId === 'gemini-4-helium-stt'
-          ? (useProxy ? 92000 : 180000)
-          : (attempt === 0 ? 28000 : 45000);
-        const attemptStart = Date.now();
+        const primaryUrl = startWithProxy ? proxySttUrl : directSttUrl;
+        const backupUrl = startWithProxy ? directSttUrl : proxySttUrl;
+        // Allow up to 48s (proxy) / 92s (Helium) so dense speech isn't aborted early,
+        // while silently hedging to the alternate route at 24s if the primary lags
+        const primaryTimeoutMs = modelId === 'gemini-4-helium-stt'
+          ? (startWithProxy ? 92000 : 180000)
+          : (attempt === 0 ? 48000 : 60000);
+        const backupTimeoutMs = modelId === 'gemini-4-helium-stt'
+          ? (!startWithProxy ? 92000 : 180000)
+          : 42000;
+        const hedgeMs = modelId === 'gemini-4-helium-stt' ? 45000 : 24000;
+
         try {
-          const resSegs = await callSttEndpoint(targetUrl, false, modelId, chunkFile, requestId, timeoutMs, null);
-          preferredSttRoute = useProxy ? 'proxy' : 'direct';
-          return resSegs;
+          return await raceHedgedRequest(
+            async (sig) => {
+              const segsOut = await callSttEndpoint(primaryUrl, false, modelId, chunkFile, requestId, primaryTimeoutMs, sig);
+              preferredSttRoute = startWithProxy ? 'proxy' : 'direct';
+              return segsOut;
+            },
+            async (sig) => {
+              const segsOut = await callSttEndpoint(backupUrl, false, modelId, chunkFile, requestId, backupTimeoutMs, sig);
+              preferredSttRoute = startWithProxy ? 'direct' : 'proxy';
+              return segsOut;
+            },
+            hedgeMs
+          );
         } catch (err) {
           if (err && err.fatal) throw err;
           if (attempt + 1 < maxAttempts) {
-            const fastFail = (Date.now() - attemptStart) < 4000;
-            const backoffSec = err && err.retryAfterSec
-              ? err.retryAfterSec
-              : (fastFail ? 0.3 : Math.min(6, 1.5 * (attempt + 1)));
-            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 400), 15000);
-            const nextRouteLabel = useProxy ? 'direct' : 'backup';
-            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — trying ' + nextRouteLabel + ' in ' + (waitMs / 1000).toFixed(1) + 's…', 'w');
+            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : Math.min(4, 1 + attempt);
+            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 300), 10000);
+            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — retrying in ' + (waitMs / 1000).toFixed(1) + 's…', 'w');
             await sleep(waitMs);
           }
         }
