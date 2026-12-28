@@ -2569,7 +2569,7 @@ async function listenNisay(resumed) {
       const modelId = sttModelChain[mIdx];
       // Keep the SAME X-Request-Id across same-model retries so resumable 503 jobs continue cleanly!
       const requestId = makeSttRequestId();
-      const maxAttempts = modelId === 'nisay-transcribe' ? 3 : (mIdx === 0 ? 2 : 1);
+      const maxAttempts = modelId === 'nisay-transcribe' ? 4 : (mIdx === 0 ? 2 : 1);
 
       if (mIdx > 0) {
         blog('↻ ' + (partLabel || 'Audio') + ': failing back to NISAY Transcribe…', 'w');
@@ -2581,15 +2581,15 @@ async function listenNisay(resumed) {
           : (attempt % 2 === 1 ? preferredSttRoute !== 'proxy' : preferredSttRoute === 'proxy');
         const primaryUrl = startWithProxy ? proxySttUrl : directSttUrl;
         const backupUrl = startWithProxy ? directSttUrl : proxySttUrl;
-        // Allow up to 48s (proxy) / 92s (Helium) so dense speech isn't aborted early,
-        // while silently hedging to the alternate route at 24s if the primary lags
+        // Upstream load balancer drops/stalls ~40% of sockets while healthy ones reply in 2-12s:
+        // silently hedge at 11s on the alternate route so stalled sockets never burn 48s waiting
         const primaryTimeoutMs = modelId === 'gemini-4-helium-stt'
           ? (startWithProxy ? 92000 : 180000)
-          : (attempt === 0 ? 48000 : 60000);
+          : (attempt === 0 ? 28000 : 36000);
         const backupTimeoutMs = modelId === 'gemini-4-helium-stt'
           ? (!startWithProxy ? 92000 : 180000)
-          : 42000;
-        const hedgeMs = modelId === 'gemini-4-helium-stt' ? 45000 : 24000;
+          : 24000;
+        const hedgeMs = modelId === 'gemini-4-helium-stt' ? 35000 : 11000;
 
         try {
           return await raceHedgedRequest(
@@ -2608,9 +2608,9 @@ async function listenNisay(resumed) {
         } catch (err) {
           if (err && err.fatal) throw err;
           if (attempt + 1 < maxAttempts) {
-            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : Math.min(4, 1 + attempt);
-            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 300), 10000);
-            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — retrying in ' + (waitMs / 1000).toFixed(1) + 's…', 'w');
+            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : 0.35;
+            const waitMs = Math.min(Math.round(backoffSec * 1000) + Math.round(Math.random() * 200), 8000);
+            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — switching route…', 'w');
             await sleep(waitMs);
           }
         }
@@ -2717,7 +2717,7 @@ async function listenNisay(resumed) {
     };
 
     await Promise.all(Array.from({ length: CHUNK_CONC }, async (_, workerIdx) => {
-      if (workerIdx > 0) await sleep(1500 * workerIdx);
+      if (workerIdx > 0) await sleep(800 * workerIdx);
       while (true) {
         const k = await extractNext();
         if (k === -1) break;
