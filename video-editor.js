@@ -200,6 +200,9 @@
         sponsor: Object.assign(def.sponsor, parsed.sponsor || {}),
         sub: Object.assign(def.sub, parsed.sub || {})
       };
+      state.activeTab = (parsed.activeTab === 'banner' || parsed.activeTab === 'sub') ? null : (parsed.activeTab || null);
+      state.banner.enabled = false;
+      state.sub.burn = false;
       if (!Array.isArray(state.blur.boxes) || !state.blur.boxes.length) {
         state.blur.boxes = def.blur.boxes;
       }

@@ -2631,8 +2631,8 @@ input, select, textarea { font-size: 16px; }
 
 .ve-tabs {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 7px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
 }
 .ve-tab {
   position: relative;
@@ -2924,7 +2924,7 @@ input, select, textarea { font-size: 16px; }
 
 @media (max-width: 600px) {
   .ve-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
   .ve-grid-2 {

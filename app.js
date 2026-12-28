@@ -2577,12 +2577,12 @@ async function listenNisay(resumed) {
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-          // Alternate proxy/direct hedged cleanly on attempt 0..1 to avoid iOS CORS hangs without changing model
+          // Wait 20s before hedging duplicate STT request so normal 10-15s transcriptions never saturate NISAY queue
           const primaryIsProxy = (attempt % 2 === 0);
           return await raceHedgedRequest(
             (sig) => callSttEndpoint(primaryIsProxy ? proxySttUrl : directSttUrl, !primaryIsProxy, modelId, chunkFile, requestId, timeoutMs, sig),
             (sig) => callSttEndpoint(primaryIsProxy ? directSttUrl : proxySttUrl, primaryIsProxy, modelId, chunkFile, requestId, timeoutMs, sig),
-            7000
+            20000
           );
         } catch (err) {
           if (err && err.fatal) throw err;
@@ -2600,7 +2600,15 @@ async function listenNisay(resumed) {
 
   const allCues = [];
   if (a && a.total > 0) {
-    const totalChunks = a.total;
+    // Keep 30s chunks (fast ~10s server turnaround; 60s+ chunks risk upstream header timeouts)
+    const rawTotal = a.total;
+    const rawPcms = new Array(rawTotal);
+    const groupSize = 1;
+    const groups = [];
+    for (let gStart = 0; gStart < rawTotal; gStart += groupSize) {
+      groups.push({ startIdx: gStart, count: Math.min(groupSize, rawTotal - gStart), offsetSec: gStart * a.CHs });
+    }
+    const totalChunks = groups.length;
     const CHUNK_CONC = Math.min(3, totalChunks);
     log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' parallel streams)…');
 
@@ -2611,10 +2619,28 @@ async function listenNisay(resumed) {
 
     let nextExtractIdx = 0;
     const extractNext = async () => {
-      const k = nextExtractIdx++;
-      if (k >= totalChunks) return -1;
-      pcmChunks[k] = await a.getPcm(k);
-      return k;
+      const gi = nextExtractIdx++;
+      if (gi >= totalChunks) return -1;
+      const g = groups[gi];
+      if (g.count === 1) {
+        const p = await a.getPcm(g.startIdx);
+        rawPcms[g.startIdx] = p;
+        pcmChunks[gi] = p;
+      } else {
+        const parts = [];
+        let totL = 0;
+        for (let r = 0; r < g.count; r++) {
+          const p = await a.getPcm(g.startIdx + r);
+          rawPcms[g.startIdx + r] = p;
+          parts.push(p);
+          totL += p.length;
+        }
+        const cat = new Float32Array(totL);
+        let off = 0;
+        for (const p of parts) { cat.set(p, off); off += p.length; }
+        pcmChunks[gi] = cat;
+      }
+      return gi;
     };
 
     const isSilentPcm = (pcm) => {
@@ -2675,9 +2701,11 @@ async function listenNisay(resumed) {
         const k = await extractNext();
         if (k === -1) break;
         const chunkPcm = pcmChunks[k];
-        const chunkOffsetSec = k * a.CHs;
+        const g = groups[k];
+        const chunkOffsetSec = g.offsetSec;
+        const partDurSec = g.count * a.CHs;
         const startMin = Math.floor(chunkOffsetSec / 60) + ':' + String(Math.floor(chunkOffsetSec % 60)).padStart(2, '0');
-        const endMin = Math.floor((chunkOffsetSec + a.CHs) / 60) + ':' + String(Math.floor((chunkOffsetSec + a.CHs) % 60)).padStart(2, '0');
+        const endMin = Math.floor((chunkOffsetSec + partDurSec) / 60) + ':' + String(Math.floor((chunkOffsetSec + partDurSec) % 60)).padStart(2, '0');
         const partLabel = `Part ${k + 1}/${totalChunks}`;
 
         let rawSegments = null;
@@ -2709,9 +2737,11 @@ async function listenNisay(resumed) {
     // Sequential rescue pass for any failed part so no middle scene is ever lost
     for (let k = 0; k < totalChunks; k++) {
       if (chunkResults[k] === null && chunkFiles[k]) {
-        const chunkOffsetSec = k * a.CHs;
+        const g = groups[k];
+        const chunkOffsetSec = g.offsetSec;
+        const partDurSec = g.count * a.CHs;
         const startMin = Math.floor(chunkOffsetSec / 60) + ':' + String(Math.floor(chunkOffsetSec % 60)).padStart(2, '0');
-        const endMin = Math.floor((chunkOffsetSec + a.CHs) / 60) + ':' + String(Math.floor((chunkOffsetSec + a.CHs) % 60)).padStart(2, '0');
+        const endMin = Math.floor((chunkOffsetSec + partDurSec) / 60) + ':' + String(Math.floor((chunkOffsetSec + partDurSec) % 60)).padStart(2, '0');
         const partLabel = `Part ${k + 1}/${totalChunks}`;
         await sleep(300);
         const rescued = await transcribeOneChunk(chunkFiles[k], partLabel);
@@ -2744,7 +2774,7 @@ async function listenNisay(resumed) {
 
     for (let k = 0; k < totalChunks; k++) {
       const rawSegments = chunkResults[k] || [];
-      const chunkOffsetSec = k * a.CHs;
+      const chunkOffsetSec = groups[k].offsetSec;
       rawSegments.forEach(seg => {
         const sSec = (typeof seg.start === 'number' ? seg.start : parseFloat(seg.start) || 0) + chunkOffsetSec;
         const eSec = (typeof seg.end === 'number' ? seg.end : parseFloat(seg.end) || (seg.start + 2.2)) + chunkOffsetSec;
@@ -3077,7 +3107,7 @@ async function translateNisay() {
     batches.push(need.slice(p, p + batchSize));
   }
 
-  const CONCURRENCY = 5;
+  const CONCURRENCY = 6;
   let done = 0;
 
   const fastSystemPrompt = 'You are an expert Khmer drama dubbing translator (' + category + ', source language: ' + srcLang + '). ' +
@@ -3161,8 +3191,8 @@ async function translateNisay() {
     const directChatUrl = 'https://api.nisay.store/v1/chat/completions';
     const routes = [
       { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[0], timeout: 22000 },
+      { type: 'chat', url: proxyChatUrl, useAuth: false, model: 'gpt-6.3-astra', timeout: 18000 },
       { type: 'chat', url: directChatUrl, useAuth: true, model: modelOrder[1] || modelOrder[0], timeout: 22000 },
-      { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[2] || 'gemini-4-helium', timeout: 22000 },
       { type: 'translate', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/translate?key=' + encodeURIComponent(nisayKey), useAuth: false, model: modelOrder[0], timeout: 24000 }
     ];
 
@@ -3258,7 +3288,7 @@ async function translateNisay() {
       winner = await raceHedgedRequest(
         (sig) => callTranslateRoute(routes[0], sig),
         (sig) => callTranslateRoute(routes[1], sig),
-        6500
+        4000
       );
     } catch (err) {
       if (err && err.fatal) throw err;
