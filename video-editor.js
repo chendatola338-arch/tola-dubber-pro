@@ -254,13 +254,17 @@
     for (let i = 0; i < wins.length; i++) {
       const w = wins[i];
       if (t >= w.start && t <= w.end) {
-        const inP = Math.min(1, (t - w.start) / 0.35);
-        const outP = Math.min(1, (w.end - t) / 0.25);
-        const ease = Math.min(inP, outP);
-        return { visible: true, windowIndex: i, window: w, ease };
+        const inDur = Math.min(0.95, Math.max(0.25, w.dur * 0.4));
+        const outDur = Math.min(0.45, Math.max(0.15, w.dur * 0.2));
+        const inRaw = clamp((t - w.start) / inDur, 0, 1);
+        const outRaw = clamp((w.end - t) / outDur, 0, 1);
+        const easeIn = 1 - Math.pow(1 - inRaw, 3);
+        const easeOut = 1 - Math.pow(1 - outRaw, 2);
+        const ease = Math.min(easeIn, easeOut);
+        return { visible: true, windowIndex: i, window: w, easeIn, easeOut, ease };
       }
     }
-    return { visible: false, windowIndex: -1, window: null, ease: 0 };
+    return { visible: false, windowIndex: -1, window: null, easeIn: 0, easeOut: 0, ease: 0 };
   }
 
   function hasVideoAdjustments() {
@@ -662,10 +666,12 @@
       vid.style.transform = css.transform;
     }
     if (cap) {
+      const hasCapTxt = !!(cap.textContent && cap.textContent.trim());
       cap.style.fontSize = clamp(state.sub.fontSize, 12, 40) + 'px';
       cap.style.bottom = Math.max(12, clamp(state.sub.bottomPct, 2, 35) * 3.5) + 'px';
       cap.style.color = state.sub.color || '#ffffff';
-      cap.style.background = state.sub.bgPill ? 'rgba(5, 8, 23, 0.72)' : 'transparent';
+      cap.style.background = (hasCapTxt && state.sub.bgPill) ? 'rgba(5, 8, 23, 0.72)' : 'transparent';
+      cap.style.padding = hasCapTxt ? '' : '0';
       cap.style.borderRadius = state.sub.bgPill ? '10px' : '0';
     }
     if (!ov) return;
@@ -679,7 +685,7 @@
     const spKey = hasSponsorActive()
       ? state.sponsor.items.map((it) => {
           const ev = evalSponsorAt(it, t, d);
-          return it.id + ':' + (ev.visible ? '1' : '0');
+          return it.id + ':' + (ev.visible ? '1:' + ev.windowIndex : '0');
         }).join(',')
       : 'off';
 
@@ -753,12 +759,17 @@
 
     if (hasSponsorActive()) {
       const isEditingSp = state.activeTab === 'sponsor';
+      const isPlaying = !!(vid && !vid.paused);
       state.sponsor.items.forEach((it, si) => {
         if (!it.dataUrl && !(it.ctaText && it.ctaText.trim())) return;
         const ev = evalSponsorAt(it, t, d);
         const forceEditShow = isEditingSp && si === state.sponsor.selectedIdx && (!vid || vid.paused);
         if (!ev.visible && !forceEditShow) return;
         const isSel = isEditingSp && si === state.sponsor.selectedIdx;
+        const animType = it.anim || 'slide';
+        const animClass = (ev.visible && (!isEditingSp || isPlaying) && animType !== 'none')
+          ? (' ve-sp-anim-' + animType)
+          : '';
         const spHandles = isSel
           ? `<span class="ve-blur-tag">Sponsor #${si + 1} · អូសរំកិល / ពង្រីក</span>`
             + ['nw', 'ne', 'se', 'sw']
@@ -769,7 +780,7 @@
         const txtHtml = (it.ctaText && it.ctaText.trim())
           ? `<div class="ve-ov-sponsor-badge" style="background:linear-gradient(135deg,${it.badgeBg || '#7c3aed'},#0ea5e9);font-size:13px;">${escHtml(it.ctaText)}</div>`
           : '';
-        html += `<div class="ve-ov-sponsor${isEditingSp ? ' editing' : ''}${isSel ? ' selected' : ''}" data-sp-idx="${si}" style="left:${it.x}%;top:${it.y}%;width:${it.widthPct}%;transform:translate(-50%,-50%);opacity:${(it.opacity || 95) / 100};">${imgHtml}${txtHtml}${spHandles}</div>`;
+        html += `<div class="ve-ov-sponsor${isEditingSp ? ' editing' : ''}${isSel ? ' selected' : ''}${animClass}" data-sp-idx="${si}" style="left:${it.x}%;top:${it.y}%;width:${it.widthPct}%;transform:translate(-50%,-50%);opacity:${(it.opacity || 95) / 100};">${imgHtml}${txtHtml}${spHandles}</div>`;
       });
     }
 
@@ -1009,14 +1020,16 @@
         let alpha = (clamp(it.opacity, 15, 100) / 100);
         let scale = 1;
         let dyOffset = 0;
+        const eIn = ev.easeIn !== undefined ? ev.easeIn : ev.ease;
+        const eOut = ev.easeOut !== undefined ? ev.easeOut : ev.ease;
         if (it.anim === 'fade') {
-          alpha *= ev.ease;
+          alpha *= Math.min(1, eIn * 1.4) * eOut;
         } else if (it.anim === 'slide') {
-          alpha *= ev.ease;
-          dyOffset = (1 - ev.ease) * 28;
+          alpha *= Math.min(1, eIn * 1.6) * eOut;
+          dyOffset = (1 - eIn) * Math.max(90, Math.round(H * 0.16));
         } else if (it.anim === 'pop') {
-          alpha *= ev.ease;
-          scale = 0.85 + 0.15 * ev.ease;
+          alpha *= Math.min(1, eIn * 1.5) * eOut;
+          scale = 0.8 + 0.2 * eIn;
         }
 
         ctx.globalAlpha = clamp(alpha, 0, 1);

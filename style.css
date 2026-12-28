@@ -662,6 +662,11 @@ video {
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95), 0 0 12px rgba(0, 0, 0, 0.95);
   pointer-events: none;
 }
+#cap:empty {
+  display: none;
+  padding: 0 !important;
+  background: transparent !important;
+}
 
 .sub-burn-row {
   margin-top: 12px;
@@ -2472,6 +2477,48 @@ input, select, textarea { font-size: 16px; }
 }
 .ve-ov-sponsor .ve-blur-h::after {
   background: #c084fc;
+}
+@keyframes veSponsorSlideUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 76px));
+  }
+  20% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+@keyframes veSponsorFadeIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+@keyframes veSponsorPopIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+.ve-ov-sponsor.ve-sp-anim-slide {
+  animation: veSponsorSlideUp 0.95s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.ve-ov-sponsor.ve-sp-anim-fade {
+  animation: veSponsorFadeIn 0.7s ease-out both;
+}
+.ve-ov-sponsor.ve-sp-anim-pop {
+  animation: veSponsorPopIn 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .ve-ov-sponsor img {
   width: 100%;
