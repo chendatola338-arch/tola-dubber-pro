@@ -326,6 +326,162 @@
     return { filter, transform };
   }
 
+  function syncOverlayBoundsToVideo(vid, ov) {
+    if (!ov) return;
+    if (!vid || !vid.videoWidth || !vid.videoHeight || !vid.clientWidth || !vid.clientHeight) {
+      ov.style.left = '0px';
+      ov.style.top = '0px';
+      ov.style.width = '100%';
+      ov.style.height = '100%';
+      return;
+    }
+    const vw = vid.videoWidth;
+    const vh = vid.videoHeight;
+    const cw = vid.clientWidth;
+    const ch = vid.clientHeight;
+    const vRatio = vw / vh;
+    const cRatio = cw / ch;
+    let rw = cw, rh = ch, rx = 0, ry = 0;
+    if (vRatio < cRatio - 0.005) {
+      rh = ch;
+      rw = ch * vRatio;
+      rx = (cw - rw) / 2;
+    } else if (vRatio > cRatio + 0.005) {
+      rw = cw;
+      rh = cw / vRatio;
+      ry = (ch - rh) / 2;
+    }
+    ov.style.left = rx.toFixed(1) + 'px';
+    ov.style.top = ry.toFixed(1) + 'px';
+    ov.style.width = rw.toFixed(1) + 'px';
+    ov.style.height = rh.toFixed(1) + 'px';
+  }
+
+  let activeBlurDrag = null;
+
+  function syncBlurSlidersFromBox(box) {
+    const map = [
+      ['veBx', 'veBxV', 'x'],
+      ['veBy', 'veByV', 'y'],
+      ['veBw', 'veBwV', 'w'],
+      ['veBh', 'veBhV', 'h']
+    ];
+    map.forEach(([inId, lblId, key]) => {
+      const inp = $id(inId);
+      const lbl = $id(lblId);
+      const val = Math.round(box[key] * 10) / 10;
+      if (inp) inp.value = val;
+      if (lbl) lbl.textContent = val + '%';
+    });
+  }
+
+  function bindBlurBoxInteractions(ov) {
+    if (!ov || state.activeTab !== 'blur') return;
+    ov.querySelectorAll('.ve-ov-blur.editing[data-blur-idx]').forEach((boxEl) => {
+      boxEl.addEventListener('pointerdown', (ev) => {
+        const idx = Number(boxEl.dataset.blurIdx);
+        const box = state.blur.boxes[idx];
+        if (!box) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+
+        const handleEl = ev.target && ev.target.closest ? ev.target.closest('[data-blur-h]') : null;
+        const mode = handleEl ? handleEl.dataset.blurH : 'move';
+        const rect = ov.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+
+        const changedSelection = state.blur.selectedIdx !== idx;
+        state.blur.selectedIdx = idx;
+        state.blur.enabled = true;
+
+        activeBlurDrag = {
+          pointerId: ev.pointerId,
+          boxEl,
+          ovRect: rect,
+          idx,
+          mode,
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          startX: Number(box.x) || 0,
+          startY: Number(box.y) || 0,
+          startW: Number(box.w) || 20,
+          startH: Number(box.h) || 12,
+          changedSelection
+        };
+
+        try { boxEl.setPointerCapture(ev.pointerId); } catch (_) {}
+
+        const onMove = (mEv) => {
+          if (!activeBlurDrag || mEv.pointerId !== activeBlurDrag.pointerId) return;
+          mEv.preventDefault();
+          const d = activeBlurDrag;
+          const dxPct = ((mEv.clientX - d.startClientX) / d.ovRect.width) * 100;
+          const dyPct = ((mEv.clientY - d.startClientY) / d.ovRect.height) * 100;
+          const minW = 6;
+          const minH = 4;
+          let nx = d.startX;
+          let ny = d.startY;
+          let nw = d.startW;
+          let nh = d.startH;
+
+          if (d.mode === 'move') {
+            nx = clamp(d.startX + dxPct, 0, 100 - nw);
+            ny = clamp(d.startY + dyPct, 0, 100 - nh);
+          } else {
+            if (d.mode.includes('e')) {
+              nw = clamp(d.startW + dxPct, minW, 100 - d.startX);
+            }
+            if (d.mode.includes('s')) {
+              nh = clamp(d.startH + dyPct, minH, 100 - d.startY);
+            }
+            if (d.mode.includes('w')) {
+              const maxLeft = d.startX + d.startW - minW;
+              nx = clamp(d.startX + dxPct, 0, maxLeft);
+              nw = d.startW + (d.startX - nx);
+            }
+            if (d.mode.includes('n')) {
+              const maxTop = d.startY + d.startH - minH;
+              ny = clamp(d.startY + dyPct, 0, maxTop);
+              nh = d.startH + (d.startY - ny);
+            }
+          }
+
+          box.x = Math.round(nx * 10) / 10;
+          box.y = Math.round(ny * 10) / 10;
+          box.w = Math.round(nw * 10) / 10;
+          box.h = Math.round(nh * 10) / 10;
+
+          d.boxEl.style.left = box.x + '%';
+          d.boxEl.style.top = box.y + '%';
+          d.boxEl.style.width = box.w + '%';
+          d.boxEl.style.height = box.h + '%';
+          syncBlurSlidersFromBox(box);
+        };
+
+        const onEnd = (uEv) => {
+          if (!activeBlurDrag || uEv.pointerId !== activeBlurDrag.pointerId) return;
+          const wasSelChange = activeBlurDrag.changedSelection;
+          activeBlurDrag = null;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onEnd);
+          window.removeEventListener('pointercancel', onEnd);
+          try { boxEl.releasePointerCapture(uEv.pointerId); } catch (_) {}
+          saveState();
+          updateStatusChrome();
+          if (wasSelChange) {
+            applyAndPersist(true);
+          } else {
+            lastOverlayRenderKey = '';
+          }
+        };
+
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onEnd);
+        window.addEventListener('pointercancel', onEnd);
+      });
+    });
+  }
+
   // =========================================================================
   // Live Preview inside #stage
   // =========================================================================
@@ -346,6 +502,8 @@
       cap.style.borderRadius = state.sub.bgPill ? '10px' : '0';
     }
     if (!ov) return;
+    syncOverlayBoundsToVideo(vid, ov);
+    if (activeBlurDrag) return;
 
     const t = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
     const d = vid && Number.isFinite(vid.duration) && vid.duration > 1 ? vid.duration : 180;
@@ -361,6 +519,7 @@
     const stateKey = [
       forceDom ? Math.random() : '',
       state.activeTab,
+      state.blur.selectedIdx,
       hasBlurActive() ? JSON.stringify(state.blur.boxes) : 'nb',
       hasLogoActive() ? [state.logo.dataUrl.slice(-24), state.logo.x, state.logo.y, state.logo.size, state.logo.opacity].join(',') : 'nl',
       hasBannerActive() ? [state.banner.text, state.banner.pos, state.banner.heightPct, state.banner.fontSize, state.banner.bgStyle, state.banner.textColor, state.banner.opacity].join(',') : 'nba',
@@ -377,12 +536,19 @@
     let html = '';
     if (hasBlurActive()) {
       const isEditingBlur = state.activeTab === 'blur';
-      state.blur.boxes.forEach((b) => {
+      state.blur.boxes.forEach((b, bi) => {
         const bg = b.style === 'solid'
           ? 'rgba(8,10,20,0.92)'
           : (b.style === 'dark' ? 'rgba(8,12,24,0.48)' : 'rgba(255,255,255,0.06)');
         const blurPx = clamp(b.strength, 2, 36);
-        html += `<div class="ve-ov-blur${isEditingBlur ? ' editing' : ''}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%;background:${bg};backdrop-filter:blur(${blurPx}px);-webkit-backdrop-filter:blur(${blurPx}px);"></div>`;
+        const isSel = isEditingBlur && bi === state.blur.selectedIdx;
+        const handles = isSel
+          ? `<span class="ve-blur-tag">Blur #${bi + 1} · អូសរំកិល / ពង្រីក</span>`
+            + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+              .map((h) => `<span class="ve-blur-h ve-blur-h-${h}" data-blur-h="${h}"></span>`)
+              .join('')
+          : '';
+        html += `<div class="ve-ov-blur${isEditingBlur ? ' editing' : ''}${isSel ? ' selected' : ''}" data-blur-idx="${bi}" style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%;background:${bg};backdrop-filter:blur(${blurPx}px);-webkit-backdrop-filter:blur(${blurPx}px);">${handles}</div>`;
       });
     }
 
@@ -403,7 +569,6 @@
         if (!it.dataUrl && !(it.ctaText && it.ctaText.trim())) return;
         const ev = evalSponsorAt(it, t, d);
         if (!ev.visible) return;
-        const [c1, c2] = getBannerBgGradient('custom', it.badgeBg || '#7c3aed');
         const imgHtml = it.dataUrl ? `<img src="${it.dataUrl}" alt="" />` : '';
         const txtHtml = (it.ctaText && it.ctaText.trim())
           ? `<div class="ve-ov-sponsor-badge" style="background:linear-gradient(135deg,${it.badgeBg || '#7c3aed'},#0ea5e9);font-size:13px;">${escHtml(it.ctaText)}</div>`
@@ -413,6 +578,7 @@
     }
 
     ov.innerHTML = html;
+    bindBlurBoxInteractions(ov);
     updateSponsorTimelineLiveHighlight(t, d);
   }
 
@@ -1103,19 +1269,19 @@
       <div class="ve-grid-2">
         <div class="ve-field">
           <label>ឆ្វេង ↔ ស្តាំ (X) <b id="veBxV">${box.x}%</b></label>
-          <input type="range" id="veBx" min="0" max="90" value="${box.x}" />
+          <input type="range" id="veBx" min="0" max="90" step="0.5" value="${box.x}" />
         </div>
         <div class="ve-field">
           <label>លើ ↕ ក្រោម (Y) <b id="veByV">${box.y}%</b></label>
-          <input type="range" id="veBy" min="0" max="92" value="${box.y}" />
+          <input type="range" id="veBy" min="0" max="92" step="0.5" value="${box.y}" />
         </div>
         <div class="ve-field">
           <label>ទទឹង (Width) <b id="veBwV">${box.w}%</b></label>
-          <input type="range" id="veBw" min="6" max="100" value="${box.w}" />
+          <input type="range" id="veBw" min="6" max="100" step="0.5" value="${box.w}" />
         </div>
         <div class="ve-field">
           <label>កម្ពស់ (Height) <b id="veBhV">${box.h}%</b></label>
-          <input type="range" id="veBh" min="4" max="50" value="${box.h}" />
+          <input type="range" id="veBh" min="4" max="50" step="0.5" value="${box.h}" />
         </div>
         <div class="ve-field">
           <label>កម្រិតព្រិល (Blur) <b id="veBsV">${box.strength}px</b></label>
@@ -2063,9 +2229,13 @@
     }
     const vid = $id('v');
     if (vid) {
-      ['timeupdate', 'seeked', 'play', 'loadedmetadata'].forEach((ev) => {
+      ['timeupdate', 'seeked', 'play', 'loadedmetadata', 'loadeddata'].forEach((ev) => {
         vid.addEventListener(ev, () => updateLiveStage(ev !== 'timeupdate'));
       });
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => syncOverlayBoundsToVideo(vid, $id('veOverlay'))).observe(vid);
+      }
+      window.addEventListener('resize', () => syncOverlayBoundsToVideo(vid, $id('veOverlay')));
     }
     renderActivePanel();
     updateLiveStage(true);

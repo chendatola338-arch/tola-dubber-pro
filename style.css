@@ -2300,11 +2300,90 @@ input, select, textarea { font-size: 16px; }
   position: absolute;
   border-radius: 6px;
   transition: box-shadow 0.15s ease;
+  box-sizing: border-box;
 }
 .ve-ov-blur.editing {
-  outline: 1.5px dashed rgba(250, 204, 21, 0.85);
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+  outline: 2px dashed rgba(250, 204, 21, 0.92);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), inset 0 0 12px rgba(250, 204, 21, 0.12);
 }
+.ve-ov-blur.selected {
+  outline: 2px solid #facc15;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55), 0 0 16px rgba(250, 204, 21, 0.35);
+}
+.ve-blur-tag {
+  position: absolute;
+  top: -20px;
+  left: 0;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: rgba(250, 204, 21, 0.95);
+  color: #090d1f;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.ve-blur-h {
+  position: absolute;
+  touch-action: none;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ve-blur-h::after {
+  content: "";
+  display: block;
+  background: #facc15;
+  border: 1.5px solid #090d1f;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
+}
+.ve-blur-h-nw, .ve-blur-h-ne, .ve-blur-h-sw, .ve-blur-h-se {
+  width: 26px;
+  height: 26px;
+}
+.ve-blur-h-nw::after, .ve-blur-h-ne::after, .ve-blur-h-sw::after, .ve-blur-h-se::after {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+}
+.ve-blur-h-nw { top: -13px; left: -13px; cursor: nwse-resize; }
+.ve-blur-h-ne { top: -13px; right: -13px; cursor: nesw-resize; }
+.ve-blur-h-sw { bottom: -13px; left: -13px; cursor: nesw-resize; }
+.ve-blur-h-se { bottom: -13px; right: -13px; cursor: nwse-resize; }
+.ve-blur-h-n, .ve-blur-h-s {
+  left: 50%;
+  transform: translateX(-50%);
+  width: 36px;
+  height: 22px;
+  cursor: ns-resize;
+}
+.ve-blur-h-n::after, .ve-blur-h-s::after {
+  width: 24px;
+  height: 5px;
+  border-radius: 999px;
+}
+.ve-blur-h-n { top: -11px; }
+.ve-blur-h-s { bottom: -11px; }
+.ve-blur-h-w, .ve-blur-h-e {
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 34px;
+  cursor: ew-resize;
+}
+.ve-blur-h-w::after, .ve-blur-h-e::after {
+  width: 5px;
+  height: 22px;
+  border-radius: 999px;
+}
+.ve-blur-h-w { left: -11px; }
+.ve-blur-h-e { right: -11px; }
 .ve-ov-banner {
   position: absolute;
   left: 0;
