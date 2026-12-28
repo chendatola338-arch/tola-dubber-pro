@@ -1,11 +1,11 @@
-const CACHE_NAME = 'tola-dubber-shell-v3';
+const CACHE_NAME = 'tola-dubber-shell-v4';
 const VIP_VAULT_CACHE = 'tola-dubber-vip-vault';
 const VIP_VAULT_KEY = '/_vip_vault.json';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/style.css?v=neon_saas_v3',
-  '/video-editor.js?v=1',
+  '/video-editor.js?v=2',
   '/festive-snow.js?v=1',
   '/pwa-install.js?v=4',
   '/icons/icon-192.png',

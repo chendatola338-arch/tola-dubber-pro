@@ -8,6 +8,18 @@
 
   const STORAGE_KEY = 'tola_ve_state_v1';
 
+  function createDefaultPosterConfig() {
+    return {
+      open: false,
+      profileDataUrl: '',
+      pageName: 'TOLA Dubber PRO',
+      followMsg: 'សូមជួយចុច Follow Page ម្នាក់មួយផងណាបងប្អូន ❤️',
+      btnLabel: '+ Follow Page',
+      platform: 'facebook',
+      theme: 'neon'
+    };
+  }
+
   function createDefaultSponsorItem(id) {
     return {
       id: id || 1,
@@ -18,8 +30,8 @@
       posPreset: 'bottom-center',
       x: 50,
       y: 78,
-      widthPct: 36,
-      opacity: 95,
+      widthPct: 54,
+      opacity: 96,
       anim: 'slide',
       scheduleMode: 'repeat',
       repeatStart: 3,
@@ -29,7 +41,8 @@
       slots: [
         { start: 3, dur: 6 },
         { start: 33, dur: 6 }
-      ]
+      ],
+      poster: createDefaultPosterConfig()
     };
   }
 
@@ -190,9 +203,16 @@
       if (!Array.isArray(state.sponsor.items) || !state.sponsor.items.length) {
         state.sponsor.items = [createDefaultSponsorItem(1)];
       }
-      state.sponsor.items = state.sponsor.items.map((it, i) => Object.assign(createDefaultSponsorItem(i + 1), it));
+      state.sponsor.items = state.sponsor.items.map((it, i) => {
+        const merged = Object.assign(createDefaultSponsorItem(i + 1), it);
+        merged.poster = Object.assign(createDefaultPosterConfig(), (it && it.poster) || {});
+        return merged;
+      });
       if (state.logo.dataUrl) loadImageAsset(state.logo.dataUrl);
-      state.sponsor.items.forEach((it) => { if (it.dataUrl) loadImageAsset(it.dataUrl); });
+      state.sponsor.items.forEach((it) => {
+        if (it.dataUrl) loadImageAsset(it.dataUrl);
+        if (it.poster && it.poster.profileDataUrl) loadImageAsset(it.poster.profileDataUrl);
+      });
     } catch (_) {
       state = createDefaultState();
     }
@@ -1164,6 +1184,245 @@
     });
   }
 
+  function resizeAvatarFile(file, maxSide) {
+    return readFileAsDataUrl(file).then((rawUrl) => new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const m = maxSide || 360;
+        const scale = Math.min(1, m / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const w = Math.max(2, Math.round((img.naturalWidth || m) * scale));
+        const h = Math.max(2, Math.round((img.naturalHeight || m) * scale));
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const cx = c.getContext('2d');
+        cx.drawImage(img, 0, 0, w, h);
+        try {
+          resolve(c.toDataURL('image/png'));
+        } catch (_) {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    }));
+  }
+
+  function getPosterThemePalette(theme) {
+    if (theme === 'facebook') {
+      return { bg1: '#0f172a', bg2: '#1d4ed8', bg3: '#0284c7', border: '#60a5fa', ring1: '#38bdf8', ring2: '#818cf8', btn1: '#2563eb', btn2: '#0ea5e9', msgCol: '#e0f2fe' };
+    }
+    if (theme === 'tiktok') {
+      return { bg1: '#09090b', bg2: '#1f1024', bg3: '#881337', border: '#fb7185', ring1: '#22d3ee', ring2: '#f43f5e', btn1: '#f43f5e', btn2: '#e11d48', msgCol: '#ffe4e6' };
+    }
+    if (theme === 'gold') {
+      return { bg1: '#1c1004', bg2: '#78350f', bg3: '#b45309', border: '#fbbf24', ring1: '#fde047', ring2: '#f59e0b', btn1: '#f59e0b', btn2: '#d97706', msgCol: '#fef3c7' };
+    }
+    if (theme === 'emerald') {
+      return { bg1: '#022c22', bg2: '#065f46', bg3: '#047857', border: '#34d399', ring1: '#6ee7b7', ring2: '#10b981', btn1: '#10b981', btn2: '#059669', msgCol: '#d1fae5' };
+    }
+    return { bg1: '#140b38', bg2: '#1e1b4b', bg3: '#0e7490', border: '#a855f7', ring1: '#a855f7', ring2: '#00e5ff', btn1: '#8b2bff', btn2: '#00cfff', msgCol: '#e2e8f0' };
+  }
+
+  function renderFollowPosterDataUrl(posterCfg, avatarImg) {
+    const cfg = Object.assign(createDefaultPosterConfig(), posterCfg || {});
+    const W = 1080;
+    const H = 230;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const pal = getPosterThemePalette(cfg.theme);
+
+    const padX = 20;
+    const padY = 18;
+    const cardW = W - padX * 2;
+    const cardH = H - padY * 2;
+    const rx = 34;
+
+    // 1. Main glass card with soft glow shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 6;
+    drawRoundedRectPath(ctx, padX, padY, cardW, cardH, rx);
+    const bgGrad = ctx.createLinearGradient(padX, padY, padX + cardW, padY + cardH);
+    bgGrad.addColorStop(0, pal.bg1);
+    bgGrad.addColorStop(0.58, pal.bg2);
+    bgGrad.addColorStop(1, pal.bg3);
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle top specular gloss & neon border
+    ctx.save();
+    drawRoundedRectPath(ctx, padX, padY, cardW, cardH, rx);
+    ctx.clip();
+    const gloss = ctx.createLinearGradient(0, padY, 0, padY + cardH * 0.5);
+    gloss.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+    gloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = gloss;
+    ctx.fillRect(padX, padY, cardW, cardH * 0.5);
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRectPath(ctx, padX, padY, cardW, cardH, rx);
+    const brdGrad = ctx.createLinearGradient(padX, padY, padX + cardW, padY);
+    brdGrad.addColorStop(0, pal.ring1);
+    brdGrad.addColorStop(1, pal.ring2);
+    ctx.strokeStyle = brdGrad;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. Left Circle Profile Avatar with Neon Ring
+    const avatarR = 66;
+    const avatarCx = padX + 30 + avatarR;
+    const avatarCy = H / 2;
+
+    ctx.save();
+    const ringGrad = ctx.createLinearGradient(avatarCx - avatarR, avatarCy - avatarR, avatarCx + avatarR, avatarCy + avatarR);
+    ringGrad.addColorStop(0, pal.ring1);
+    ringGrad.addColorStop(1, pal.ring2);
+    ctx.beginPath();
+    ctx.arc(avatarCx, avatarCy, avatarR + 6, 0, Math.PI * 2);
+    ctx.fillStyle = ringGrad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(avatarCx, avatarCy, avatarR, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+
+    if (avatarImg && avatarImg.naturalWidth > 0) {
+      // Center-crop square fit inside circle
+      const iw = avatarImg.naturalWidth;
+      const ih = avatarImg.naturalHeight;
+      const side = Math.min(iw, ih);
+      const sx = (iw - side) / 2;
+      const sy = (ih - side) / 2;
+      ctx.drawImage(avatarImg, sx, sy, side, side, avatarCx - avatarR, avatarCy - avatarR, avatarR * 2, avatarR * 2);
+    } else {
+      const avBg = ctx.createLinearGradient(avatarCx - avatarR, avatarCy - avatarR, avatarCx + avatarR, avatarCy + avatarR);
+      avBg.addColorStop(0, '#312e81');
+      avBg.addColorStop(1, '#0f172a');
+      ctx.fillStyle = avBg;
+      ctx.fillRect(avatarCx - avatarR, avatarCy - avatarR, avatarR * 2, avatarR * 2);
+      const initial = String(cfg.pageName || 'P').trim().charAt(0).toUpperCase() || 'P';
+      ctx.font = '800 58px Inter, "Noto Sans Khmer", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initial, avatarCx, avatarCy + 3);
+    }
+    ctx.restore();
+
+    // Platform badge dot bottom-right of avatar
+    const platSpec = {
+      facebook: { bg: '#1877F2', ch: 'f' },
+      tiktok: { bg: '#111827', ch: '♪' },
+      youtube: { bg: '#EF4444', ch: '▶' },
+      telegram: { bg: '#0EA5E9', ch: '✈' }
+    }[cfg.platform];
+    if (platSpec) {
+      const bx = avatarCx + avatarR * 0.68;
+      const by = avatarCy + avatarR * 0.68;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(bx, by, 20, 0, Math.PI * 2);
+      ctx.fillStyle = '#090d1f';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(bx, by, 17, 0, Math.PI * 2);
+      ctx.fillStyle = platSpec.bg;
+      ctx.fill();
+      ctx.font = '800 20px Inter, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(platSpec.ch, bx, by + 1);
+      ctx.restore();
+    }
+
+    // 3. Right "+ Follow Page" Pill Button
+    const btnText = (cfg.btnLabel || '+ Follow Page').trim() || '+ Follow Page';
+    ctx.font = '800 26px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif';
+    const btnTextW = ctx.measureText(btnText).width;
+    const btnW = clamp(Math.round(btnTextW + 56), 195, 290);
+    const btnH = 74;
+    const btnX = padX + cardW - 26 - btnW;
+    const btnY = H / 2 - btnH / 2;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+    ctx.shadowBlur = 16;
+    drawRoundedRectPath(ctx, btnX, btnY, btnW, btnH, 999);
+    const btnGrad = ctx.createLinearGradient(btnX, btnY, btnX + btnW, btnY);
+    btnGrad.addColorStop(0, pal.btn1);
+    btnGrad.addColorStop(1, pal.btn2);
+    ctx.fillStyle = btnGrad;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.font = '800 26px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(btnText, btnX + btnW / 2, btnY + btnH / 2 + 1, btnW - 20);
+    ctx.restore();
+
+    // 4. Center Typography: Page Name + Verified Checkmark + Follow Message
+    const textLeft = avatarCx + avatarR + 28;
+    const textMaxW = Math.max(180, btnX - 22 - textLeft);
+    const pageTitle = (cfg.pageName || 'My Page').trim();
+    const followLine = (cfg.followMsg || 'សូមជួយចុច Follow Page ម្នាក់មួយផងណាបងប្អូន ❤️').trim();
+
+    ctx.save();
+    ctx.font = '800 34px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const titleMeasured = Math.min(textMaxW - 36, ctx.measureText(pageTitle).width);
+    const titleY = followLine ? (padY + 56) : (H / 2);
+    ctx.fillText(pageTitle, textLeft, titleY, textMaxW - 38);
+
+    // Blue verified badge beside page name
+    const vCx = textLeft + titleMeasured + 18;
+    const vCy = titleY - 1;
+    ctx.beginPath();
+    ctx.arc(vCx, vCy, 13, 0, Math.PI * 2);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(vCx - 5.5, vCy + 0.5);
+    ctx.lineTo(vCx - 1.5, vCy + 4.5);
+    ctx.lineTo(vCx + 6, vCy - 4);
+    ctx.stroke();
+
+    // Follow Message (up to 2 crisp wrapped Khmer lines)
+    if (followLine) {
+      ctx.font = '600 25px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif';
+      ctx.fillStyle = pal.msgCol;
+      const lines = wrapKhmerLines(ctx, followLine, textMaxW).slice(0, 2);
+      const lineStep = 34;
+      const startY = titleY + 46;
+      lines.forEach((ln, li) => {
+        ctx.fillText(ln, textLeft, startY + li * lineStep, textMaxW);
+      });
+    }
+    ctx.restore();
+
+    return canvas.toDataURL('image/png');
+  }
+
   function renderLogoPanel(body) {
     const l = state.logo;
     body.innerHTML = `
@@ -1327,16 +1586,69 @@
           ${it.dataUrl ? `<img src="${it.dataUrl}" class="ve-thumb" alt="Sponsor" />` : `<span style="font-size:22px;">📢</span>`}
           <div style="flex:1;min-width:140px;">
             <div style="font-size:12px;font-weight:700;color:var(--ink);">${it.dataUrl ? '✓ បានដាក់រូបភាព Sponsor រួចរាល់' : 'បញ្ចូលរូបភាពផ្ទាំងផ្សព្វផ្សាយ (Poster / Banner PNG/JPG)'}</div>
-            <div style="font-size:11px;color:var(--mute);">អាចដាក់រូបភាព ឬសរសេរអក្សរផ្សព្វផ្សាយខាងក្រោមក៏បាន</div>
+            <div style="font-size:11px;color:var(--mute);">អាចជ្រើសរូបស្រាប់ ឬចុចបង្កើត Poster Follow Page ផ្ទាល់ខាងក្រោម</div>
           </div>
           <div class="ve-btn-row">
             <label class="ve-mini-btn primary" style="cursor:pointer;">
               🖼 ជ្រើសរូប Sponsor
               <input type="file" id="veSpImgFile" accept="image/*" hidden />
             </label>
+            <button type="button" class="ve-mini-btn ${it.poster && it.poster.open ? 'on' : ''}" id="veTogglePosterBtn">🎨 បង្កើត Poster Follow Page</button>
             ${it.dataUrl ? `<button type="button" class="ve-mini-btn danger" id="veSpClearImg">✕</button>` : ''}
           </div>
         </div>
+
+        ${it.poster && it.poster.open ? `
+          <div class="ve-poster-box" id="vePosterStudio">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+              <span style="font-size:12px;font-weight:800;color:#67e8f9;">🎨 បង្កើតផ្ទាំង Poster (Logo Profile Page + ជួយ Follow Page)</span>
+              <div class="ve-btn-row">
+                <button type="button" class="ve-mini-btn primary" id="vePosterApplyBtn">✅ ប្រើ Poster នេះលើវីដេអូ</button>
+                <button type="button" class="ve-mini-btn" id="vePosterDlBtn">⬇ ទាញយក PNG</button>
+              </div>
+            </div>
+            <div class="ve-poster-preview-wrap">
+              <img id="vePosterPreviewImg" alt="Poster Preview" />
+            </div>
+            <div class="ve-upload-box" style="margin-bottom:8px;">
+              ${it.poster.profileDataUrl ? `<img src="${it.poster.profileDataUrl}" class="ve-thumb" style="width:42px;height:42px;border-radius:50%;object-fit:cover;" alt="Page Avatar" />` : `<span style="font-size:20px;">👤</span>`}
+              <div style="flex:1;min-width:130px;">
+                <div style="font-size:11.5px;font-weight:700;color:var(--ink);">រូប Logo / Profile Page របស់អ្នក</div>
+                <div style="font-size:10.5px;color:var(--mute);">ប្រព័ន្ធនឹងកាត់ជារង្វង់មូលស្អាតស្វ័យប្រវត្តិ</div>
+              </div>
+              <label class="ve-mini-btn primary" style="cursor:pointer;">
+                📷 ដាក់រូប Profile Page
+                <input type="file" id="vePosterAvatarFile" accept="image/*" hidden />
+              </label>
+              ${it.poster.profileDataUrl ? `<button type="button" class="ve-mini-btn danger" id="vePosterClearAvatar">✕</button>` : ''}
+            </div>
+            <div class="ve-grid-2" style="margin-bottom:8px;">
+              <div class="ve-field">
+                <label>ឈ្មោះផេក (Page Name)</label>
+                <input type="text" id="vePosterPageName" value="${escHtml(it.poster.pageName)}" placeholder="ឧ. រឿងភាគចិន ខ្មែរ Official" />
+              </div>
+              <div class="ve-field">
+                <label>ប៊ូតុង (Button Label)</label>
+                <input type="text" id="vePosterBtnLbl" value="${escHtml(it.poster.btnLabel)}" placeholder="ឧ. + Follow Page" />
+              </div>
+            </div>
+            <div class="ve-field" style="margin-bottom:8px;">
+              <label>អក្សរជួយអោយគេ Follow Page</label>
+              <input type="text" id="vePosterFollowMsg" value="${escHtml(it.poster.followMsg)}" placeholder="សូមជួយចុច Follow Page ម្នាក់មួយផងណាបងប្អូន ❤️" />
+            </div>
+            <div class="ve-btn-row" style="margin-bottom:8px;">
+              <button type="button" class="ve-mini-btn" data-pmsg="សូមជួយចុច Follow Page ម្នាក់មួយផងណាបងប្អូន ❤️">❤️ Follow ម្នាក់មួយ</button>
+              <button type="button" class="ve-mini-btn" data-pmsg="កុំភ្លេចចុច Like &amp; Follow ផេកដើម្បីទស្សនារឿងថ្មីៗ 🔥">🔥 Like &amp; Follow</button>
+              <button type="button" class="ve-mini-btn" data-pmsg="សូមអរគុណសម្រាប់ការគាំទ្រ និងចុច Follow ផេក 🙏">🙏 អរគុណគាំទ្រ</button>
+            </div>
+            <div class="ve-btn-row" style="margin-bottom:6px;">
+              ${['facebook', 'tiktok', 'youtube', 'telegram', 'none'].map((pl) => `<button type="button" class="ve-mini-btn ${it.poster.platform === pl ? 'on' : ''}" data-pplat="${pl}">${pl === 'none' ? 'គ្មាន Icon' : pl.toUpperCase()}</button>`).join('')}
+            </div>
+            <div class="ve-btn-row">
+              ${['neon', 'facebook', 'tiktok', 'gold', 'emerald'].map((th) => `<button type="button" class="ve-mini-btn ${it.poster.theme === th ? 'on' : ''}" data-ptheme="${th}">🎨 ${th.toUpperCase()}</button>`).join('')}
+            </div>
+          </div>
+        ` : ''}
 
         <div class="ve-grid-2" style="margin-bottom:10px;">
           <div class="ve-field">
@@ -1482,6 +1794,78 @@
     };
     if ($id('veSpClearImg')) {
       $id('veSpClearImg').onclick = () => { it.dataUrl = ''; applyAndPersist(true); };
+    }
+    if ($id('veTogglePosterBtn')) {
+      $id('veTogglePosterBtn').onclick = () => {
+        if (!it.poster) it.poster = createDefaultPosterConfig();
+        it.poster.open = !it.poster.open;
+        applyAndPersist(true);
+      };
+    }
+    if (it.poster && it.poster.open && $id('vePosterStudio')) {
+      const refreshPosterPreview = async (alsoApplyToVideo) => {
+        const avImg = it.poster.profileDataUrl ? await ensureImageLoaded(it.poster.profileDataUrl) : null;
+        try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (_) {}
+        const pngUrl = renderFollowPosterDataUrl(it.poster, avImg);
+        const prevEl = $id('vePosterPreviewImg');
+        if (prevEl) prevEl.src = pngUrl;
+        if (alsoApplyToVideo) {
+          it.dataUrl = pngUrl;
+          sp.enabled = true;
+          if ($id('veSpEn')) $id('veSpEn').checked = true;
+          it.widthPct = Math.max(46, it.widthPct);
+          loadImageAsset(pngUrl, () => applyAndPersist(true));
+          applyAndPersist(false);
+        } else {
+          saveState();
+        }
+        return pngUrl;
+      };
+      refreshPosterPreview(false);
+
+      $id('vePosterAvatarFile').onchange = async (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        it.poster.profileDataUrl = await resizeAvatarFile(f, 360);
+        await refreshPosterPreview(true);
+        applyAndPersist(true);
+      };
+      if ($id('vePosterClearAvatar')) {
+        $id('vePosterClearAvatar').onclick = async () => {
+          it.poster.profileDataUrl = '';
+          await refreshPosterPreview(false);
+          applyAndPersist(true);
+        };
+      }
+      $id('vePosterPageName').oninput = (e) => { it.poster.pageName = e.target.value; refreshPosterPreview(false); };
+      $id('vePosterBtnLbl').oninput = (e) => { it.poster.btnLabel = e.target.value; refreshPosterPreview(false); };
+      $id('vePosterFollowMsg').oninput = (e) => { it.poster.followMsg = e.target.value; refreshPosterPreview(false); };
+      body.querySelectorAll('[data-pmsg]').forEach((el) => {
+        el.onclick = () => {
+          it.poster.followMsg = el.dataset.pmsg;
+          if ($id('vePosterFollowMsg')) $id('vePosterFollowMsg').value = it.poster.followMsg;
+          refreshPosterPreview(true);
+        };
+      });
+      body.querySelectorAll('[data-pplat]').forEach((el) => {
+        el.onclick = () => { it.poster.platform = el.dataset.pplat; applyAndPersist(true); };
+      });
+      body.querySelectorAll('[data-ptheme]').forEach((el) => {
+        el.onclick = () => { it.poster.theme = el.dataset.ptheme; applyAndPersist(true); };
+      });
+      $id('vePosterApplyBtn').onclick = async () => {
+        await refreshPosterPreview(true);
+        applyAndPersist(true);
+      };
+      $id('vePosterDlBtn').onclick = async () => {
+        const pngUrl = await refreshPosterPreview(false);
+        const a = document.createElement('a');
+        a.href = pngUrl;
+        a.download = 'TOLA-Follow-Poster.png';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { try { a.remove(); } catch (_) {} }, 500);
+      };
     }
     $id('veSpTxt').oninput = (e) => {
       it.ctaText = e.target.value;
@@ -1700,6 +2084,7 @@
     getSponsorWindows,
     evalSponsorAt,
     compositeFrame,
+    renderFollowPosterDataUrl,
     exportEditedVideo,
     refreshUI: () => { updateStatusChrome(); updateLiveStage(true); },
     setStateForTest: (patch) => {

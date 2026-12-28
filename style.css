@@ -2715,6 +2715,31 @@ input, select, textarea { font-size: 16px; }
   color: #bbf7d0;
 }
 
+/* Poster Maker (Page Profile Logo + Follow Page Banner) */
+.ve-poster-box {
+  margin-top: 10px;
+  margin-bottom: 12px;
+  padding: 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 229, 255, 0.34);
+  background: linear-gradient(180deg, rgba(14, 24, 58, 0.9), rgba(10, 14, 34, 0.85));
+}
+.ve-poster-preview-wrap {
+  background: repeating-conic-gradient(rgba(255,255,255,0.04) 0% 25%, transparent 0% 50%) 50% / 14px 14px;
+  border-radius: 10px;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  margin-bottom: 10px;
+  text-align: center;
+}
+.ve-poster-preview-wrap img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+  border-radius: 8px;
+}
+
 @media (max-width: 600px) {
   .ve-tabs {
     grid-template-columns: repeat(3, minmax(0, 1fr));
