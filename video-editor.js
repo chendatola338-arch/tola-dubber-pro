@@ -1341,23 +1341,8 @@
         <button type="button" class="ve-mini-btn" data-blur-pre="tl">↖ បាំងឡូហ្គោលើឆ្វេង</button>
         <button type="button" class="ve-mini-btn" data-blur-pre="tr">↗ បាំងឡូហ្គោលើស្តាំ</button>
       </div>
+      <p style="font-size:11px;color:var(--mute);margin:0 0 9px;">👆 អូសផ្ទាំង Blur លើវីដេអូដើម្បីរំកិល ឬទាញជ្រុង/គែមដើម្បីពង្រីកពង្រួមដោយដៃ</p>
       <div class="ve-grid-2">
-        <div class="ve-field">
-          <label>ឆ្វេង ↔ ស្តាំ (X) <b id="veBxV">${box.x}%</b></label>
-          <input type="range" id="veBx" min="0" max="90" step="0.5" value="${box.x}" />
-        </div>
-        <div class="ve-field">
-          <label>លើ ↕ ក្រោម (Y) <b id="veByV">${box.y}%</b></label>
-          <input type="range" id="veBy" min="0" max="92" step="0.5" value="${box.y}" />
-        </div>
-        <div class="ve-field">
-          <label>ទទឹង (Width) <b id="veBwV">${box.w}%</b></label>
-          <input type="range" id="veBw" min="6" max="100" step="0.5" value="${box.w}" />
-        </div>
-        <div class="ve-field">
-          <label>កម្ពស់ (Height) <b id="veBhV">${box.h}%</b></label>
-          <input type="range" id="veBh" min="4" max="50" step="0.5" value="${box.h}" />
-        </div>
         <div class="ve-field">
           <label>កម្រិតព្រិល (Blur) <b id="veBsV">${box.strength}px</b></label>
           <input type="range" id="veBs" min="4" max="36" value="${box.strength}" />
@@ -1399,20 +1384,13 @@
         applyAndPersist(true);
       };
     });
-    const bindBoxSlider = (id, key, valId, suffix) => {
-      $id(id).oninput = (e) => {
-        box[key] = Number(e.target.value);
-        blur.enabled = true;
-        $id('veBlurEn').checked = true;
-        $id(valId).textContent = box[key] + suffix;
-        applyAndPersist(false);
-      };
+    $id('veBs').oninput = (e) => {
+      box.strength = Number(e.target.value);
+      blur.enabled = true;
+      $id('veBlurEn').checked = true;
+      $id('veBsV').textContent = box.strength + 'px';
+      applyAndPersist(false);
     };
-    bindBoxSlider('veBx', 'x', 'veBxV', '%');
-    bindBoxSlider('veBy', 'y', 'veByV', '%');
-    bindBoxSlider('veBw', 'w', 'veBwV', '%');
-    bindBoxSlider('veBh', 'h', 'veBhV', '%');
-    bindBoxSlider('veBs', 'strength', 'veBsV', 'px');
     $id('veBStyle').onchange = (e) => { box.style = e.target.value; blur.enabled = true; applyAndPersist(true); };
   }
 
@@ -1691,23 +1669,10 @@
         <button type="button" class="ve-mini-btn ${l.preset === 'bl' ? 'on' : ''}" data-lpos="bl">↙ ក្រោមឆ្វេង</button>
         <button type="button" class="ve-mini-btn ${l.preset === 'br' ? 'on' : ''}" data-lpos="br">↘ ក្រោមស្តាំ</button>
       </div>
-      <div class="ve-grid-2">
-        <div class="ve-field">
-          <label>ទំហំ Logo (Size) <b id="veLsV">${l.size}%</b></label>
-          <input type="range" id="veLs" min="5" max="60" step="0.5" value="${l.size}" />
-        </div>
-        <div class="ve-field">
-          <label>ភាពច្បាស់ (Opacity) <b id="veLoV">${l.opacity}%</b></label>
-          <input type="range" id="veLo" min="15" max="100" value="${l.opacity}" />
-        </div>
-        <div class="ve-field">
-          <label>ទីតាំង X <b id="veLxV">${l.x}%</b></label>
-          <input type="range" id="veLx" min="0" max="95" step="0.5" value="${l.x}" />
-        </div>
-        <div class="ve-field">
-          <label>ទីតាំង Y <b id="veLyV">${l.y}%</b></label>
-          <input type="range" id="veLy" min="0" max="95" step="0.5" value="${l.y}" />
-        </div>
+      <p style="font-size:11px;color:var(--mute);margin:0 0 9px;">👆 អូសរូប Logo លើវីដេអូដើម្បីរំកិល ឬទាញជ្រុងដើម្បីពង្រីកពង្រួមដោយដៃ</p>
+      <div class="ve-field">
+        <label>ភាពច្បាស់ (Opacity) <b id="veLoV">${l.opacity}%</b></label>
+        <input type="range" id="veLo" min="15" max="100" value="${l.opacity}" />
       </div>
     `;
     $id('veLogoEn').onchange = (e) => { l.enabled = e.target.checked; applyAndPersist(false); };
@@ -1733,18 +1698,11 @@
         applyAndPersist(true);
       };
     });
-    const bindL = (id, key, valId) => {
-      $id(id).oninput = (e) => {
-        l[key] = Number(e.target.value);
-        if (key === 'x' || key === 'y') l.preset = 'custom';
-        $id(valId).textContent = l[key] + '%';
-        applyAndPersist(false);
-      };
+    $id('veLo').oninput = (e) => {
+      l.opacity = Number(e.target.value);
+      $id('veLoV').textContent = l.opacity + '%';
+      applyAndPersist(false);
     };
-    bindL('veLs', 'size', 'veLsV');
-    bindL('veLo', 'opacity', 'veLoV');
-    bindL('veLx', 'x', 'veLxV');
-    bindL('veLy', 'y', 'veLyV');
   }
 
   function renderBannerPanel(body) {
