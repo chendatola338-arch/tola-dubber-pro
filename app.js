@@ -2174,7 +2174,9 @@ if (spkBar && spkList) {
       const isFemale = data.f >= data.m;
       const pill = document.createElement('div');
       pill.style.cssText = 'display:inline-flex;align-items:center;gap:6px;background:var(--card);padding:5px 12px;border-radius:99px;border:1px solid var(--line);font-size:12px;';
-      pill.innerHTML = '<b>' + spk + ' (' + data.count + ' ប្រយោគ):</b>';
+      const spkLabel = document.createElement('b');
+      spkLabel.textContent = spk + ' (' + data.count + ' ប្រយោគ):';
+      pill.appendChild(spkLabel);
       
       const sel = document.createElement('select');
       sel.style.cssText = 'padding:2px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font-size:12px;cursor:pointer;';
@@ -4655,15 +4657,19 @@ function checkUrlPaymentCallback() {
     }
 
     if (params.get('paid') === 'success') {
-      const tranId = params.get('tran_id') || ('TOLA_RETURN_' + Date.now());
-      const months = parseInt(params.get('months') || '2', 10);
+      const tranId = String(params.get('tran_id') || '').trim();
+      const months = Math.min(12, Math.max(1, parseInt(params.get('months') || '2', 10) || 2));
       const planTitle = months === 1 ? 'កញ្ចប់ ១ ខែ' : months === 3 ? 'កញ្ចប់ ៣ ខែ' : 'កញ្ចប់ ២ ខែ';
       const amount = months === 1 ? '6.00' : months === 3 ? '11.99' : '8.99';
-      saveSubscription(months + '_months', planTitle, amount, months, tranId, 'ABA_PAYWAY_REDIRECT');
-      try { localStorage.removeItem(PENDING_PAYMENT_KEY); } catch (_) {}
-      try { confetti(); } catch (_) {}
-      toast(`🎉 ការទូទាត់ជោគជ័យ! សូមស្វាគមន៍មកកាន់ VIP (${planTitle})`);
       window.history.replaceState({}, document.title, window.location.pathname);
+      if (/^TOLA_[A-Za-z0-9_-]{4,72}$/.test(tranId)) {
+        toast('🔄 កំពុងផ្ទៀងផ្ទាត់ការទូទាត់ពីធនាគារ...');
+        checkActivePaymentNow(tranId, { id: months + '_months', title: planTitle, amount, months }).then((verified) => {
+          if (!verified) {
+            toast('⚠ កំពុងរង់ចាំការបញ្ជាក់ការទូទាត់ពី ABA PayWay...');
+          }
+        }).catch(() => {});
+      }
     }
   } catch (_) {}
 }

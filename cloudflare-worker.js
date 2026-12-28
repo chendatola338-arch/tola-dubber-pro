@@ -2,7 +2,10 @@
 var CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "*"
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-Id, X-Admin-Password, Accept, *",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer"
 };
 function buildHeaders(headers = {}, defaults = {}) {
   const merged = new Headers(defaults);
@@ -849,6 +852,72 @@ async function handleVoices() {
   }
 }
 
+// --- Security Helpers (Origin Guard, Rate Limiting, Constant-Time Auth, Anti-Brute-Force) ---
+var SEC_RATE_BUCKETS = new Map();
+
+function getClientIp(request) {
+  return (request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim().slice(0, 64);
+}
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(String(text || ""));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function timingSafeEqualText(a, b) {
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(a || ""))),
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(b || "")))
+  ]);
+  const ua = new Uint8Array(da);
+  const ub = new Uint8Array(db);
+  let diff = ua.length ^ ub.length;
+  for (let i = 0; i < ua.length; i++) {
+    diff |= ua[i] ^ ub[i];
+  }
+  return diff === 0;
+}
+
+function isAllowedBrowserOrigin(request) {
+  const origin = request.headers.get("origin");
+  if (!origin || origin === "null") return true;
+  try {
+    const u = new URL(origin);
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h === "127.0.0.1" || h === "[::1]") return true;
+    if (h === "chendatola338-arch.github.io") return true;
+    if (/^tola-dubber-pro(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(h)) return true;
+    if (h.endsWith(".pages.dev") && h.includes("tola")) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function hasUnsafePath(pathname) {
+  const lower = String(pathname || "").toLowerCase();
+  return lower.includes("..") || lower.includes("\\") || lower.includes("%2e") || lower.includes("%5c") || /[\x00-\x1f]/.test(lower);
+}
+
+function checkRateLimit(scope, ip, limit, windowMs) {
+  const now = Date.now();
+  const key = scope + ":" + ip;
+  if (SEC_RATE_BUCKETS.size > 4000) {
+    for (const [k, v] of SEC_RATE_BUCKETS) {
+      if (now - v.start >= windowMs) SEC_RATE_BUCKETS.delete(k);
+    }
+  }
+  let entry = SEC_RATE_BUCKETS.get(key);
+  if (!entry || now - entry.start >= windowMs) {
+    entry = { start: now, count: 1 };
+    SEC_RATE_BUCKETS.set(key, entry);
+    return true;
+  }
+  entry.count++;
+  return entry.count <= limit;
+}
+
 // --- Admin Member Tracking & VIP Sync (Cloudflare KV) ---
 function getVipKv(env) {
   return (env && (env.VIP_KV || env.KV || env.MEMBERS_KV)) || null;
@@ -862,14 +931,42 @@ function parseAdminSecret(request) {
   return "";
 }
 
-function requireAdminAuth(request, env) {
+async function requireAdminAuth(request, env) {
   const expected = env && typeof env.ADMIN_PASSWORD === "string" ? env.ADMIN_PASSWORD.trim() : "";
   if (!expected) {
     return errorResponse(503, "ADMIN_PASSWORD_NOT_SET", "Please set ADMIN_PASSWORD in Cloudflare Worker Variables and Secrets.");
   }
+
+  const kv = getVipKv(env);
+  const ip = getClientIp(request);
+  const lockKey = kv ? ("sec:admfail:" + (await sha256Hex(ip)).slice(0, 24)) : "";
+  const now = Date.now();
+  if (kv && lockKey) {
+    const lockRec = await kv.get(lockKey, "json").catch(() => null);
+    if (lockRec && Number(lockRec.lockedUntil || 0) > now) {
+      const waitMin = Math.max(1, Math.ceil((lockRec.lockedUntil - now) / 60000));
+      return errorResponse(429, "ADMIN_LOCKED", `Too many failed attempts. Please wait ${waitMin} minute(s).`);
+    }
+  }
+
   const provided = parseAdminSecret(request);
-  if (!provided || provided !== expected) {
+  const ok = provided && (await timingSafeEqualText(provided, expected));
+  if (!ok) {
+    if (kv && lockKey) {
+      const prev = await kv.get(lockKey, "json").catch(() => null);
+      const count = (prev && (now - Number(prev.firstFailAt || 0)) < 15 * 60 * 1000) ? (Number(prev.count || 0) + 1) : 1;
+      const rec = {
+        count,
+        firstFailAt: (prev && prev.firstFailAt && count > 1) ? prev.firstFailAt : now,
+        lockedUntil: count >= 5 ? (now + 15 * 60 * 1000) : 0
+      };
+      await kv.put(lockKey, JSON.stringify(rec), { expirationTtl: 900 }).catch(() => {});
+    }
     return errorResponse(401, "UNAUTHORIZED", "Invalid admin password.");
+  }
+
+  if (kv && lockKey) {
+    await kv.delete(lockKey).catch(() => {});
   }
   return null;
 }
@@ -915,7 +1012,8 @@ async function handleVipSync(request, env) {
 
   if (sub && sub.tran_id && Number(sub.expires_at) > 0) {
     const cleanId = String(sub.tran_id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
-    if (cleanId) {
+    const validTranFormat = /^(TOLA|PROMO|ADMIN|MASTER)_[a-zA-Z0-9_-]{4,72}$/i.test(cleanId);
+    if (cleanId && validTranFormat) {
       vipId = cleanId;
       const vipKey = "vip:" + cleanId;
       const existing = await kv.get(vipKey, "json").catch(() => null);
@@ -928,27 +1026,33 @@ async function handleVipSync(request, env) {
         plan = existing.plan || "";
         expiresAt = Number(existing.expiresAt) || 0;
         responsePayload = { ok: true, overrideSub: existing, serverNow: now };
+      } else if (existing) {
+        // Never allow client sync to overwrite/extend expiresAt of an existing license record
+        isVipActive = Number(existing.expiresAt) > now;
+        plan = existing.plan || "";
+        expiresAt = Number(existing.expiresAt) || 0;
+        if ((now - Number(existing.lastSeen || 0)) >= 3 * 3600 * 1000) {
+          const updated = { ...existing, lastSeen: now, device: device || existing.device || "Unknown" };
+          await kv.put(vipKey, JSON.stringify(updated), { metadata: updated });
+        }
       } else {
-        const incExp = Number(sub.expires_at);
-        const incCreated = Number(sub.created_at) || now;
+        // Cap new synced licenses to max ~1 year (370 days) to block spoofed 99-year expirations
+        const maxAllowedExp = now + 370 * 86400000;
+        const incExp = Math.min(Number(sub.expires_at), maxAllowedExp);
+        const incCreated = Math.min(now, Number(sub.created_at) || now);
         isVipActive = incExp > now;
         plan = String(sub.plan || "").slice(0, 40);
         expiresAt = incExp;
 
-        const shouldWrite = !existing
-          || Number(existing.expiresAt) !== incExp
-          || existing.plan !== plan
-          || (now - Number(existing.lastSeen || 0)) >= 3 * 3600 * 1000;
-
-        if (shouldWrite) {
+        if (isVipActive) {
           const record = {
             id: cleanId,
-            deviceId: deviceId || existing?.deviceId || "",
+            deviceId: deviceId || "",
             plan,
             planTitle: String(sub.plan_title || plan || "VIP").slice(0, 80),
             amount: String(sub.amount || "0.00").slice(0, 16),
             method: String(sub.method || "ABA_PAYWAY_KHQR").slice(0, 40),
-            createdAt: existing?.createdAt || incCreated,
+            createdAt: incCreated,
             expiresAt: incExp,
             lastSeen: now,
             device,
@@ -994,7 +1098,7 @@ async function handleVipSync(request, env) {
 }
 
 async function handleAdminMembers(request, env) {
-  const authErr = requireAdminAuth(request, env);
+  const authErr = await requireAdminAuth(request, env);
   if (authErr) return authErr;
 
   const kv = getVipKv(env);
@@ -1152,7 +1256,7 @@ async function handleAdminMembers(request, env) {
 }
 
 async function handleAdminMemberAction(request, env) {
-  const authErr = requireAdminAuth(request, env);
+  const authErr = await requireAdminAuth(request, env);
   if (authErr) return authErr;
 
   const kv = getVipKv(env);
@@ -1264,32 +1368,53 @@ async function handleVipLookup(request, env) {
 async function routeRequest(request, env) {
   const url = new URL(request.url);
   const { pathname } = url;
+  if (hasUnsafePath(pathname)) {
+    return errorResponse(400, "INVALID_PATH", "Invalid request path.");
+  }
   if (request.method === "OPTIONS") {
     return noContent();
+  }
+
+  const clientIp = getClientIp(request);
+  const isProtectedBrowserRoute = pathname.startsWith("/api/") || pathname.startsWith("/nisay/") || pathname === "/tts";
+  if (isProtectedBrowserRoute && !isAllowedBrowserOrigin(request)) {
+    return errorResponse(403, "FORBIDDEN_ORIGIN", "Cross-origin access is restricted.");
   }
 
   // Member Sync & Admin Dashboard Endpoints (Cloudflare KV)
   if (pathname === "/api/vip/lookup") {
     if (request.method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!checkRateLimit("vip_lookup", clientIp, 20, 60000)) return errorResponse(429, "RATE_LIMITED", "Too many lookup requests. Please wait a minute.");
     return await handleVipLookup(request, env);
   }
   if (pathname === "/api/vip/sync") {
     if (request.method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!checkRateLimit("vip_sync", clientIp, 30, 60000)) return errorResponse(429, "RATE_LIMITED", "Too many sync requests.");
     return await handleVipSync(request, env);
   }
   if (pathname === "/api/admin/members") {
     if (request.method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!checkRateLimit("admin", clientIp, 60, 60000)) return errorResponse(429, "RATE_LIMITED", "Too many requests.");
     return await handleAdminMembers(request, env);
   }
   if (pathname === "/api/admin/member-action") {
     if (request.method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    if (!checkRateLimit("admin", clientIp, 60, 60000)) return errorResponse(429, "RATE_LIMITED", "Too many requests.");
     return await handleAdminMemberAction(request, env);
   }
 
-  // PayWay Proxy for ABA Payment
+  // PayWay Proxy for ABA Payment (strictly allowlisted payment endpoints only)
   if (pathname.startsWith("/api/")) {
+    const allowedPaywayPaths = ["/api/create-tran", "/api/check-payment-status"];
+    if (!allowedPaywayPaths.includes(pathname)) {
+      return errorResponse(404, "NOT_FOUND", "PayWay route not found");
+    }
+    if (!checkRateLimit("payway", clientIp, 45, 60000)) {
+      return errorResponse(429, "RATE_LIMITED", "Too many payment verification requests.");
+    }
     const targetUrl = "https://payway.jlastore.com" + pathname + url.search;
     const reqHeaders = new Headers(request.headers);
+    reqHeaders.delete("cookie");
     reqHeaders.set("Host", "payway.jlastore.com");
     reqHeaders.set("Referer", "https://payway.jlastore.com/");
     reqHeaders.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
@@ -1308,21 +1433,25 @@ async function routeRequest(request, env) {
   }
 
   if (pathname.startsWith("/nisay/")) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-          "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Request-Id, Accept, *"
-        }
-      });
+    const allowedNisayPaths = [
+      "/nisay/v1/models",
+      "/nisay/v1/usage",
+      "/nisay/v1/audio/transcriptions",
+      "/nisay/v1/chat/completions",
+      "/nisay/v1/translate"
+    ];
+    if (!allowedNisayPaths.includes(pathname)) {
+      return errorResponse(404, "NOT_FOUND", "NISAY proxy route not allowed");
+    }
+    if (!checkRateLimit("nisay", clientIp, 120, 60000)) {
+      return errorResponse(429, "RATE_LIMITED", "Too many AI requests.");
     }
     const targetUrl = "https://api.nisay.store" + pathname.replace(/^\/nisay/, "") + url.search;
     const reqHeaders = new Headers(request.headers);
     reqHeaders.delete("host");
     reqHeaders.delete("origin");
     reqHeaders.delete("referer");
+    reqHeaders.delete("cookie");
 
     // Seamlessly support API key from query param ?key= or ?api_key= (avoids custom header CORS blocks)
     const queryKey = url.searchParams.get("key") || url.searchParams.get("api_key");
@@ -1377,6 +1506,9 @@ async function routeRequest(request, env) {
   if (pathname === "/tts") {
     if (request.method !== "POST") {
       return errorResponse(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (!checkRateLimit("tts", clientIp, 120, 60000)) {
+      return errorResponse(429, "RATE_LIMITED", "Too many TTS requests.");
     }
     return handleTts(request);
   }
