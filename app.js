@@ -1990,10 +1990,12 @@ window._tolaSegsRef = () => segs;
 let rawExport = null;
 const hasVisualEdits = !!(window.TolaVideoEditor && window.TolaVideoEditor.hasActiveVisualEdits(segs));
 if (hasVisualEdits) {
-  log('Preparing dubbed audio & rendering Sponsor / Video edits…');
-  const audioMixRes = await runWorkerExport(curFile, voiceFloat32, voiceSr, durHint, vGain, isBgmActive, speechWins, null, true);
+  log('Preparing dubbed audio & hardware video pipeline in parallel…');
+  const [audioMixRes, m] = await Promise.all([
+    runWorkerExport(curFile, voiceFloat32, voiceSr, durHint, vGain, isBgmActive, speechWins, null, true),
+    _0x12ec()
+  ]);
   if (!audioMixRes || !audioMixRes.blob) throw new Error('Audio mix step failed before video rendering.');
-  const m = await _0x12ec();
   rawExport = await window.TolaVideoEditor.exportEditedVideo({
     m,
     file: curFile,

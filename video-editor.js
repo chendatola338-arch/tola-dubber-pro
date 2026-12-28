@@ -260,8 +260,8 @@
       .sort((a, b) => a.start - b.start);
   }
 
-  function evalSponsorAt(item, t, videoDur) {
-    const wins = getSponsorWindows(item, videoDur);
+  function evalSponsorAt(item, t, videoDur, precomputedWins) {
+    const wins = precomputedWins || getSponsorWindows(item, videoDur);
     for (let i = 0; i < wins.length; i++) {
       const w = wins[i];
       if (t >= w.start && t <= w.end) {
@@ -822,13 +822,16 @@
   // =========================================================================
   // Canvas2D Compositor (Shared Frame Renderer for Export)
   // =========================================================================
+  let blurTempCtx = null;
+
   function getBlurCanvas(w, h) {
     if (!blurTempCanvas) {
       blurTempCanvas = document.createElement('canvas');
+      blurTempCtx = blurTempCanvas.getContext('2d', { alpha: false });
     }
     if (blurTempCanvas.width !== w) blurTempCanvas.width = w;
     if (blurTempCanvas.height !== h) blurTempCanvas.height = h;
-    return blurTempCanvas;
+    return { canvas: blurTempCanvas, ctx: blurTempCtx || blurTempCanvas.getContext('2d') };
   }
 
   function wrapKhmerLines(ctx, text, maxWidth) {
@@ -881,30 +884,36 @@
     ctx.closePath();
   }
 
-  function compositeFrame(ctx, canvas, drawSourceFn, W, H, t, dur, segs, assetsMap) {
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, W, H);
+  function compositeFrame(ctx, canvas, drawSourceFn, W, H, t, dur, segs, assetsMap, renderCache) {
+    const vAdj = hasVideoAdjustments();
+    if (vAdj && state.video.zoom < 100) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, W, H);
+    }
 
     // 1. Video Frame + Adjustments (Brightness / Contrast / Saturation / Zoom / FlipH)
-    ctx.save();
-    if (hasVideoAdjustments()) {
-      const v = state.video;
-      if ('filter' in ctx) {
+    const v = state.video;
+    const needFilter = vAdj && (v.brightness !== 100 || v.contrast !== 100 || v.saturation !== 100);
+    const needTransform = vAdj && (v.zoom !== 100 || v.flipH);
+    if (needFilter || needTransform) {
+      ctx.save();
+      if (needFilter && 'filter' in ctx) {
         ctx.filter = `brightness(${v.brightness}%) contrast(${v.contrast}%) saturate(${v.saturation}%)`;
       }
-      const zoom = v.zoom / 100;
-      const sx = (v.flipH ? -1 : 1) * zoom;
-      const sy = zoom;
-      if (sx !== 1 || sy !== 1) {
+      if (needTransform) {
+        const zoom = v.zoom / 100;
+        const sx = (v.flipH ? -1 : 1) * zoom;
+        const sy = zoom;
         ctx.translate(W / 2, H / 2);
         ctx.scale(sx, sy);
         ctx.translate(-W / 2, -H / 2);
       }
+      drawSourceFn(ctx, 0, 0, W, H);
+      ctx.restore();
+      if (needFilter && 'filter' in ctx) ctx.filter = 'none';
+    } else {
+      drawSourceFn(ctx, 0, 0, W, H);
     }
-    drawSourceFn(ctx, 0, 0, W, H);
-    ctx.restore();
-    if ('filter' in ctx) ctx.filter = 'none';
 
     // 2. Blur Regions (Universal Pixel-Downsample Blur + Optional Tint)
     if (hasBlurActive()) {
@@ -922,13 +931,12 @@
           const factor = Math.max(4, Math.round(clamp(b.strength, 4, 36) * 0.9));
           const tw = Math.max(2, Math.round(bw / factor));
           const th = Math.max(2, Math.round(bh / factor));
-          const tmp = getBlurCanvas(tw, th);
-          const tctx = tmp.getContext('2d');
-          tctx.clearRect(0, 0, tw, th);
+          const tmpObj = getBlurCanvas(tw, th);
+          const tctx = tmpObj.ctx;
           tctx.drawImage(canvas, bx, by, bw, bh, 0, 0, tw, th);
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(tmp, 0, 0, tw, th, bx, by, bw, bh);
+          ctx.imageSmoothingQuality = 'medium';
+          ctx.drawImage(tmpObj.canvas, 0, 0, tw, th, bx, by, bw, bh);
           if (b.style === 'dark') {
             ctx.fillStyle = 'rgba(8, 12, 24, 0.45)';
             ctx.fillRect(bx, by, bw, bh);
@@ -1000,32 +1008,83 @@
       }
     }
 
-    // 5. Timed Multi-Appearance Sponsor Overlays
+    // 5. Timed Multi-Appearance Sponsor Overlays (Cached offscreen card avoids per-frame shadowBlur/gradient)
     if (hasSponsorActive()) {
-      for (const it of state.sponsor.items) {
+      const spWinsMap = renderCache && renderCache.spWins;
+      const spCards = renderCache && renderCache.spCards;
+      for (let sIdx = 0; sIdx < state.sponsor.items.length; sIdx++) {
+        const it = state.sponsor.items[sIdx];
         const spImg = it.dataUrl ? (assetsMap.get(it.dataUrl) || loadImageAsset(it.dataUrl)) : null;
         const hasTxt = !!(it.ctaText && it.ctaText.trim());
         if (!spImg && !hasTxt) continue;
-        const ev = evalSponsorAt(it, t, dur);
+        const preWins = spWinsMap ? spWinsMap.get(it.id) : null;
+        const ev = evalSponsorAt(it, t, dur, preWins);
         if (!ev.visible) continue;
 
         const targetW = Math.max(48, Math.round((clamp(it.widthPct, 14, 95) / 100) * W));
-        const imgH = (spImg && spImg.naturalWidth > 0)
-          ? Math.round(targetW * (spImg.naturalHeight / spImg.naturalWidth))
-          : 0;
+        const pad = 20;
+        const cardKey = `${it.id}_${targetW}_${W}_${H}`;
+        let cachedCard = spCards ? spCards.get(cardKey) : null;
+        if (!cachedCard) {
+          const imgH = (spImg && spImg.naturalWidth > 0)
+            ? Math.round(targetW * (spImg.naturalHeight / spImg.naturalWidth))
+            : 0;
+          const fontPx = Math.max(13, Math.round((H / 540) * 14));
+          let txtH = 0;
+          let txtLines = [];
+          if (hasTxt) {
+            ctx.font = `800 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
+            txtLines = wrapKhmerLines(ctx, it.ctaText.trim(), targetW - 24);
+            txtH = txtLines.length * Math.round(fontPx * 1.35) + 14;
+          }
+          const gap = (imgH > 0 && txtH > 0) ? 6 : 0;
+          const totalH = imgH + gap + txtH;
+          const cardCanvas = document.createElement('canvas');
+          cardCanvas.width = targetW + pad * 2;
+          cardCanvas.height = totalH + pad * 2;
+          const cc = cardCanvas.getContext('2d');
+          const ox = pad;
+          const oy = pad;
+          if (imgH > 0 && spImg) {
+            cc.save();
+            cc.shadowColor = 'rgba(0, 0, 0, 0.55)';
+            cc.shadowBlur = 16;
+            drawRoundedRectPath(cc, ox, oy, targetW, imgH, 12);
+            cc.clip();
+            cc.drawImage(spImg, ox, oy, targetW, imgH);
+            cc.restore();
+          }
+          if (txtH > 0 && txtLines.length) {
+            const pillY = oy + imgH + gap;
+            const grad = cc.createLinearGradient(ox, pillY, ox + targetW, pillY);
+            grad.addColorStop(0, it.badgeBg || '#7c3aed');
+            grad.addColorStop(1, '#0ea5e9');
+            cc.save();
+            cc.shadowColor = 'rgba(0,0,0,0.45)';
+            cc.shadowBlur = 12;
+            drawRoundedRectPath(cc, ox, pillY, targetW, txtH, 10);
+            cc.fillStyle = grad;
+            cc.fill();
+            cc.strokeStyle = 'rgba(255,255,255,0.28)';
+            cc.lineWidth = 1.5;
+            cc.stroke();
+            cc.restore();
 
-        const fontPx = Math.max(13, Math.round((H / 540) * 14));
-        let txtH = 0;
-        let txtLines = [];
-        if (hasTxt) {
-          ctx.font = `800 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
-          txtLines = wrapKhmerLines(ctx, it.ctaText.trim(), targetW - 24);
-          txtH = txtLines.length * Math.round(fontPx * 1.35) + 14;
+            cc.font = `800 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
+            cc.fillStyle = '#ffffff';
+            cc.textAlign = 'center';
+            cc.textBaseline = 'middle';
+            const lineStep = Math.round(fontPx * 1.35);
+            txtLines.forEach((ln, idx) => {
+              cc.fillText(ln, ox + targetW / 2, pillY + 7 + (idx + 0.5) * lineStep, targetW - 20);
+            });
+          }
+          cachedCard = { canvas: cardCanvas, targetW, totalH, pad };
+          if (spCards) spCards.set(cardKey, cachedCard);
         }
-        const gap = (imgH > 0 && txtH > 0) ? 6 : 0;
-        const totalH = imgH + gap + txtH;
-        const cx = clamp((it.x / 100) * W, targetW / 2 + 6, W - targetW / 2 - 6);
-        const cy = clamp((it.y / 100) * H, totalH / 2 + 6, H - totalH / 2 - 6);
+
+        const cx = clamp((it.x / 100) * W, cachedCard.targetW / 2 + 6, W - cachedCard.targetW / 2 - 6);
+        const cy = clamp((it.y / 100) * H, cachedCard.totalH / 2 + 6, H - cachedCard.totalH / 2 - 6);
 
         ctx.save();
         let alpha = (clamp(it.opacity, 15, 100) / 100);
@@ -1046,45 +1105,11 @@
         ctx.globalAlpha = clamp(alpha, 0, 1);
         ctx.translate(cx, cy + dyOffset);
         if (scale !== 1) ctx.scale(scale, scale);
-
-        const boxLeft = -targetW / 2;
-        const boxTop = -totalH / 2;
-
-        if (imgH > 0 && spImg) {
-          ctx.save();
-          ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-          ctx.shadowBlur = 16;
-          drawRoundedRectPath(ctx, boxLeft, boxTop, targetW, imgH, 12);
-          ctx.clip();
-          ctx.drawImage(spImg, boxLeft, boxTop, targetW, imgH);
-          ctx.restore();
-        }
-
-        if (txtH > 0 && txtLines.length) {
-          const pillY = boxTop + imgH + gap;
-          const grad = ctx.createLinearGradient(boxLeft, pillY, boxLeft + targetW, pillY);
-          grad.addColorStop(0, it.badgeBg || '#7c3aed');
-          grad.addColorStop(1, '#0ea5e9');
-          ctx.save();
-          ctx.shadowColor = 'rgba(0,0,0,0.45)';
-          ctx.shadowBlur = 12;
-          drawRoundedRectPath(ctx, boxLeft, pillY, targetW, txtH, 10);
-          ctx.fillStyle = grad;
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          ctx.restore();
-
-          ctx.font = `800 ${fontPx}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
-          ctx.fillStyle = '#ffffff';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          const lineStep = Math.round(fontPx * 1.35);
-          txtLines.forEach((ln, idx) => {
-            ctx.fillText(ln, 0, pillY + 7 + (idx + 0.5) * lineStep, targetW - 20);
-          });
-        }
+        ctx.drawImage(
+          cachedCard.canvas,
+          -cachedCard.targetW / 2 - cachedCard.pad,
+          -cachedCard.totalH / 2 - cachedCard.pad
+        );
         ctx.restore();
       }
     }
@@ -1229,16 +1254,37 @@
       const canvas = document.createElement('canvas');
       canvas.width = W;
       canvas.height = H;
-      const ctx = canvas.getContext('2d', { alpha: false });
+      const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d', { alpha: false });
 
       const usePagedOut = !!(m.StreamTarget && typeof WritableStream !== 'undefined' && (isMobile || dur > 60));
       const fmt = new m.Mp4OutputFormat(usePagedOut ? { fastStart: false } : {});
       const paged = usePagedOut ? createPagedTarget(m, 'video/mp4') : null;
       const out = new m.Output({ format: fmt, target: paged ? paged.target : new m.BufferTarget() });
 
-      const bitrate = Math.min(6_000_000, Math.max(1_800_000, Math.round(W * H * 2.6)));
-      const vsrc = new m.CanvasSource(canvas, { codec, bitrate });
+      const bitrate = Math.min(8_000_000, Math.max(2_400_000, Math.round(W * H * 3.0)));
+      const encCfg = { codec, bitrate, bitrateMode: 'variable', keyFrameInterval: 2 };
+      if (typeof m.canEncodeVideo === 'function') {
+        try {
+          if (await m.canEncodeVideo(codec, { width: W, height: H, bitrate, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime' })) {
+            encCfg.hardwareAcceleration = 'prefer-hardware';
+            encCfg.latencyMode = 'realtime';
+          } else if (await m.canEncodeVideo(codec, { width: W, height: H, bitrate, hardwareAcceleration: 'prefer-hardware' })) {
+            encCfg.hardwareAcceleration = 'prefer-hardware';
+          }
+        } catch (_) {}
+      }
+      const vsrc = new m.CanvasSource(canvas, encCfg);
       out.addVideoTrack(vsrc);
+
+      const renderCache = {
+        spWins: new Map(),
+        spCards: new Map()
+      };
+      if (hasSponsorActive()) {
+        state.sponsor.items.forEach((it) => {
+          renderCache.spWins.set(it.id, getSponsorWindows(it, dur));
+        });
+      }
 
       const aTrack = await audioInput.getPrimaryAudioTrack();
       let asrc = null, aIter = null, aMeta = null, aPkt = null, aPkts = 0;
@@ -1253,7 +1299,7 @@
         aPkt = firstA && !firstA.done ? firstA.value : null;
       }
 
-      if (onLog) onLog(`🎨 Rendering visual edits (${W}×${H}, ${getActiveSummary(segs).map((x) => x.label).join(' + ')})…`, '');
+      if (onLog) onLog(`⚡ Fast Hardware Render (${W}×${H}, ${getActiveSummary(segs).map((x) => x.label).join(' + ')})…`, '');
       if (onProgress) onProgress(30, 'Rendering edited video frames…');
 
       await out.start();
@@ -1263,6 +1309,7 @@
       let shift = 0;
       let lastTs = -1;
       let lastPct = 30;
+      let pendingAdd = null;
       for await (const sample of vsink.samples()) {
         try {
           if (frames === 0 && sample.timestamp < 0) shift = -sample.timestamp;
@@ -1275,10 +1322,12 @@
             ctx,
             canvas,
             (c, dx, dy, dw, dh) => sample.draw(c, dx, dy, dw, dh),
-            W, H, ts, dur, segs, assetsMap
+            W, H, ts, dur, segs, assetsMap, renderCache
           );
 
-          await vsrc.add(ts, fDur);
+          // 2-stage pipeline: wait only for previous frame encode backpressure while queuing current canvas frame
+          if (pendingAdd) await pendingAdd;
+          pendingAdd = vsrc.add(ts, fDur);
           frames++;
 
           if (aIter && asrc) {
@@ -1293,13 +1342,15 @@
           const pct = Math.min(95, Math.max(30, Math.round(30 + (ts / dur) * 65)));
           if (pct > lastPct) {
             lastPct = pct;
-            if (onProgress) onProgress(pct, 'Rendering Sponsor / Video edits… ' + pct + '%');
+            if (onProgress) onProgress(pct, 'Fast Exporting HD MP4… ' + pct + '%');
           }
         } finally {
           try { sample.close(); } catch (_) {}
         }
       }
 
+      if (pendingAdd) await pendingAdd;
+      renderCache.spCards.clear();
       if (!frames) throw new Error('No video frames could be rendered.');
       vsrc.close();
       if (aIter && asrc) {
