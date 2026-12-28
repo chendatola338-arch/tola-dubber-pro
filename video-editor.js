@@ -60,7 +60,10 @@
         enabled: false,
         text: '',
         pos: 'bottom',
-        heightPct: 10,
+        x: 0,
+        y: 89,
+        w: 100,
+        heightPct: 11,
         fontSize: 18,
         bgStyle: 'purple',
         bgColor: '#5b21b6',
@@ -403,6 +406,42 @@
     ], box);
   }
 
+  function getBannerBoxRect(b) {
+    const h = clamp(Number(b && b.heightPct) || 11, 5, 45);
+    const w = clamp(Number(b && b.w) || 100, 18, 100);
+    const x = clamp(Number(b && b.x) || 0, 0, Math.max(0, 100 - w));
+    let y;
+    if (b && b.pos === 'top') y = 0;
+    else if (b && b.pos === 'bottom') y = Math.max(0, 100 - h);
+    else y = clamp(Number(b && b.y) || (100 - h), 0, Math.max(0, 100 - h));
+    return { x, y, w, h };
+  }
+
+  function applyBoxDragGeometry(mode, startX, startY, startW, startH, dxPct, dyPct, minW, minH) {
+    let nx = startX, ny = startY, nw = startW, nh = startH;
+    if (mode === 'move') {
+      nx = clamp(startX + dxPct, 0, Math.max(0, 100 - nw));
+      ny = clamp(startY + dyPct, 0, Math.max(0, 100 - nh));
+    } else {
+      if (mode.includes('e')) nw = clamp(startW + dxPct, minW, 100 - startX);
+      if (mode.includes('s')) nh = clamp(startH + dyPct, minH, 100 - startY);
+      if (mode.includes('w')) {
+        nx = clamp(startX + dxPct, 0, startX + startW - minW);
+        nw = startW + (startX - nx);
+      }
+      if (mode.includes('n')) {
+        ny = clamp(startY + dyPct, 0, startY + startH - minH);
+        nh = startH + (startY - ny);
+      }
+    }
+    return {
+      x: Math.round(nx * 10) / 10,
+      y: Math.round(ny * 10) / 10,
+      w: Math.round(nw * 10) / 10,
+      h: Math.round(nh * 10) / 10
+    };
+  }
+
   function bindBlurBoxInteractions(ov) {
     if (!ov || state.activeTab !== 'blur') return;
     ov.querySelectorAll('.ve-ov-blur.editing[data-blur-idx]').forEach((boxEl) => {
@@ -419,53 +458,117 @@
         state.blur.selectedIdx = idx;
         state.blur.enabled = true;
 
-        const startClientX = ev.clientX;
-        const startClientY = ev.clientY;
-        const startX = Number(box.x) || 0;
-        const startY = Number(box.y) || 0;
-        const startW = Number(box.w) || 20;
-        const startH = Number(box.h) || 12;
+        const sx = ev.clientX, sy = ev.clientY;
+        const ox = Number(box.x) || 0, oy = Number(box.y) || 0, ow = Number(box.w) || 20, oh = Number(box.h) || 12;
 
         startOverlayPointerDrag(
           boxEl,
           ev,
           (mEv) => {
-            const dxPct = ((mEv.clientX - startClientX) / rect.width) * 100;
-            const dyPct = ((mEv.clientY - startClientY) / rect.height) * 100;
-            const minW = 6;
-            const minH = 4;
-            let nx = startX, ny = startY, nw = startW, nh = startH;
-
-            if (mode === 'move') {
-              nx = clamp(startX + dxPct, 0, 100 - nw);
-              ny = clamp(startY + dyPct, 0, 100 - nh);
-            } else {
-              if (mode.includes('e')) nw = clamp(startW + dxPct, minW, 100 - startX);
-              if (mode.includes('s')) nh = clamp(startH + dyPct, minH, 100 - startY);
-              if (mode.includes('w')) {
-                nx = clamp(startX + dxPct, 0, startX + startW - minW);
-                nw = startW + (startX - nx);
-              }
-              if (mode.includes('n')) {
-                ny = clamp(startY + dyPct, 0, startY + startH - minH);
-                nh = startH + (startY - ny);
-              }
-            }
-            box.x = Math.round(nx * 10) / 10;
-            box.y = Math.round(ny * 10) / 10;
-            box.w = Math.round(nw * 10) / 10;
-            box.h = Math.round(nh * 10) / 10;
-
-            boxEl.style.left = box.x + '%';
-            boxEl.style.top = box.y + '%';
-            boxEl.style.width = box.w + '%';
-            boxEl.style.height = box.h + '%';
+            const g = applyBoxDragGeometry(mode, ox, oy, ow, oh, ((mEv.clientX - sx) / rect.width) * 100, ((mEv.clientY - sy) / rect.height) * 100, 6, 4);
+            box.x = g.x; box.y = g.y; box.w = g.w; box.h = g.h;
+            boxEl.style.left = g.x + '%';
+            boxEl.style.top = g.y + '%';
+            boxEl.style.width = g.w + '%';
+            boxEl.style.height = g.h + '%';
             syncBlurSlidersFromBox(box);
           },
           () => {
             saveState();
             updateStatusChrome();
             if (changedSelection) applyAndPersist(true);
+            else lastOverlayRenderKey = '';
+          }
+        );
+      });
+    });
+  }
+
+  function bindBannerBoxInteractions(ov) {
+    if (!ov || state.activeTab !== 'banner') return;
+    const banEl = ov.querySelector('.ve-ov-banner.editing[data-banner-box]');
+    if (!banEl) return;
+    banEl.addEventListener('pointerdown', (ev) => {
+      const b = state.banner;
+      const rect = ov.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const handleEl = ev.target && ev.target.closest ? ev.target.closest('[data-ban-h]') : null;
+      const mode = handleEl ? handleEl.dataset.banH : 'move';
+      const cur = getBannerBoxRect(b);
+      b.enabled = true;
+      b.pos = 'custom';
+      const sx = ev.clientX, sy = ev.clientY;
+
+      startOverlayPointerDrag(
+        banEl,
+        ev,
+        (mEv) => {
+          const g = applyBoxDragGeometry(mode, cur.x, cur.y, cur.w, cur.h, ((mEv.clientX - sx) / rect.width) * 100, ((mEv.clientY - sy) / rect.height) * 100, 18, 5);
+          b.x = g.x; b.y = g.y; b.w = g.w; b.heightPct = g.h;
+          banEl.style.left = g.x + '%';
+          banEl.style.top = g.y + '%';
+          banEl.style.width = g.w + '%';
+          banEl.style.height = g.h + '%';
+          banEl.style.borderRadius = g.w < 99.5 ? '10px' : '0px';
+        },
+        () => {
+          applyAndPersist(true);
+        }
+      );
+    });
+  }
+
+  function bindSponsorBoxInteractions(ov) {
+    if (!ov || state.activeTab !== 'sponsor') return;
+    ov.querySelectorAll('.ve-ov-sponsor.editing[data-sp-idx]').forEach((spEl) => {
+      spEl.addEventListener('pointerdown', (ev) => {
+        const idx = Number(spEl.dataset.spIdx);
+        const it = state.sponsor.items[idx];
+        if (!it) return;
+        const rect = ov.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const handleEl = ev.target && ev.target.closest ? ev.target.closest('[data-sp-h]') : null;
+        const mode = handleEl ? handleEl.dataset.spH : 'move';
+        const changedSel = state.sponsor.selectedIdx !== idx;
+        state.sponsor.selectedIdx = idx;
+        state.sponsor.enabled = true;
+        it.posPreset = 'custom';
+
+        const sx = ev.clientX, sy = ev.clientY;
+        const ox = Number(it.x) || 50, oy = Number(it.y) || 78;
+        const ow = clamp(Number(it.widthPct) || 54, 14, 95);
+        const boxRect = spEl.getBoundingClientRect();
+        const ohPct = Math.max(4, (boxRect.height / rect.height) * 100);
+        const aspectPerW = ohPct / ow;
+
+        startOverlayPointerDrag(
+          spEl,
+          ev,
+          (mEv) => {
+            const dxPct = ((mEv.clientX - sx) / rect.width) * 100;
+            const dyPct = ((mEv.clientY - sy) / rect.height) * 100;
+            if (mode === 'move') {
+              it.x = Math.round(clamp(ox + dxPct, 5, 95) * 10) / 10;
+              it.y = Math.round(clamp(oy + dyPct, 5, 95) * 10) / 10;
+              spEl.style.left = it.x + '%';
+              spEl.style.top = it.y + '%';
+            } else {
+              const dxDelta = (mode.includes('e') ? dxPct : -dxPct) * 2;
+              const dyDelta = ((mode.includes('s') ? dyPct : -dyPct) * 2) / Math.max(0.18, aspectPerW);
+              const delta = Math.abs(dxPct) >= Math.abs(dyPct) ? dxDelta : dyDelta;
+              it.widthPct = Math.round(clamp(ow + delta, 14, 96) * 10) / 10;
+              spEl.style.width = it.widthPct + '%';
+            }
+            syncSliders([
+              ['veSpX', 'veSpXV', 'x'],
+              ['veSpY', 'veSpYV', 'y'],
+              ['veSpW', 'veSpWV', 'widthPct']
+            ], it);
+          },
+          () => {
+            saveState();
+            updateStatusChrome();
+            if (changedSel) applyAndPersist(true);
             else lastOverlayRenderKey = '';
           }
         );
@@ -584,9 +687,11 @@
       forceDom ? Math.random() : '',
       state.activeTab,
       state.blur.selectedIdx,
+      state.sponsor.selectedIdx,
+      (vid && vid.paused) ? 'p1' : 'p0',
       hasBlurActive() ? JSON.stringify(state.blur.boxes) : 'nb',
       hasLogoActive() ? [state.logo.dataUrl.slice(-24), state.logo.x, state.logo.y, state.logo.size, state.logo.opacity].join(',') : 'nl',
-      hasBannerActive() ? [state.banner.text, state.banner.pos, state.banner.heightPct, state.banner.fontSize, state.banner.bgStyle, state.banner.textColor, state.banner.opacity].join(',') : 'nba',
+      hasBannerActive() ? [state.banner.text, state.banner.pos, state.banner.x, state.banner.y, state.banner.w, state.banner.heightPct, state.banner.fontSize, state.banner.bgStyle, state.banner.textColor, state.banner.opacity].join(',') : 'nba',
       hasSponsorActive() ? spKey : 'nsp'
     ].join('|');
 
@@ -618,9 +723,17 @@
 
     if (hasBannerActive()) {
       const b = state.banner;
+      const g = getBannerBoxRect(b);
       const [c1, c2] = getBannerBgGradient(b.bgStyle, b.bgColor);
-      const posCss = b.pos === 'top' ? 'top:0;' : 'bottom:0;';
-      html += `<div class="ve-ov-banner" style="${posCss}min-height:${b.heightPct}%;background:linear-gradient(90deg,${c1},${c2});opacity:${(b.opacity || 90) / 100};color:${escHtml(b.textColor || '#fff')};font-size:${clamp(b.fontSize, 11, 34)}px;">${escHtml(b.text)}</div>`;
+      const isEditingBan = state.activeTab === 'banner';
+      const banHandles = isEditingBan
+        ? `<span class="ve-blur-tag">Banner · អូសរំកិល / ពង្រីក</span>`
+          + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+            .map((h) => `<span class="ve-blur-h ve-blur-h-${h}" data-ban-h="${h}"></span>`)
+            .join('')
+        : '';
+      const radCss = g.w < 99.5 ? 'border-radius:10px;' : '';
+      html += `<div class="ve-ov-banner${isEditingBan ? ' editing selected' : ''}" data-banner-box="1" style="left:${g.x}%;top:${g.y}%;width:${g.w}%;height:${g.h}%;${radCss}background:linear-gradient(90deg,${c1},${c2});opacity:${(b.opacity || 90) / 100};color:${escHtml(b.textColor || '#fff')};font-size:${clamp(b.fontSize, 11, 34)}px;"><span class="ve-ov-banner-text">${escHtml(b.text)}</span>${banHandles}</div>`;
     }
 
     if (hasLogoActive()) {
@@ -639,21 +752,32 @@
     }
 
     if (hasSponsorActive()) {
-      state.sponsor.items.forEach((it) => {
+      const isEditingSp = state.activeTab === 'sponsor';
+      state.sponsor.items.forEach((it, si) => {
         if (!it.dataUrl && !(it.ctaText && it.ctaText.trim())) return;
         const ev = evalSponsorAt(it, t, d);
-        if (!ev.visible) return;
-        const imgHtml = it.dataUrl ? `<img src="${it.dataUrl}" alt="" />` : '';
+        const forceEditShow = isEditingSp && si === state.sponsor.selectedIdx && (!vid || vid.paused);
+        if (!ev.visible && !forceEditShow) return;
+        const isSel = isEditingSp && si === state.sponsor.selectedIdx;
+        const spHandles = isSel
+          ? `<span class="ve-blur-tag">Sponsor #${si + 1} · អូសរំកិល / ពង្រីក</span>`
+            + ['nw', 'ne', 'se', 'sw']
+              .map((h) => `<span class="ve-blur-h ve-blur-h-${h}" data-sp-h="${h}"></span>`)
+              .join('')
+          : '';
+        const imgHtml = it.dataUrl ? `<img src="${it.dataUrl}" alt="" draggable="false" />` : '';
         const txtHtml = (it.ctaText && it.ctaText.trim())
           ? `<div class="ve-ov-sponsor-badge" style="background:linear-gradient(135deg,${it.badgeBg || '#7c3aed'},#0ea5e9);font-size:13px;">${escHtml(it.ctaText)}</div>`
           : '';
-        html += `<div class="ve-ov-sponsor" style="left:${it.x}%;top:${it.y}%;width:${it.widthPct}%;transform:translate(-50%,-50%);opacity:${(it.opacity || 95) / 100};">${imgHtml}${txtHtml}</div>`;
+        html += `<div class="ve-ov-sponsor${isEditingSp ? ' editing' : ''}${isSel ? ' selected' : ''}" data-sp-idx="${si}" style="left:${it.x}%;top:${it.y}%;width:${it.widthPct}%;transform:translate(-50%,-50%);opacity:${(it.opacity || 95) / 100};">${imgHtml}${txtHtml}${spHandles}</div>`;
       });
     }
 
     ov.innerHTML = html;
     bindBlurBoxInteractions(ov);
+    bindBannerBoxInteractions(ov);
     bindLogoBoxInteractions(ov);
+    bindSponsorBoxInteractions(ov);
     updateSponsorTimelineLiveHighlight(t, d);
   }
 
@@ -795,36 +919,45 @@
       }
     }
 
-    // 3. Banner Bar (Top / Bottom)
+    // 3. Banner Bar (Free Position/Size + Top/Bottom)
     if (hasBannerActive()) {
       const b = state.banner;
-      const barH = Math.max(28, Math.round((clamp(b.heightPct, 5, 25) / 100) * H));
-      const barY = b.pos === 'top' ? 0 : (H - barH);
+      const g = getBannerBoxRect(b);
+      const bx = Math.round((g.x / 100) * W);
+      const bw = Math.max(40, Math.round((g.w / 100) * W));
+      const barH = Math.max(28, Math.round((g.h / 100) * H));
+      const barY = Math.round((g.y / 100) * H);
       const [c1, c2] = getBannerBgGradient(b.bgStyle, b.bgColor);
       ctx.save();
       ctx.globalAlpha = clamp(b.opacity, 10, 100) / 100;
-      const grad = ctx.createLinearGradient(0, barY, W, barY);
+      const grad = ctx.createLinearGradient(bx, barY, bx + bw, barY);
       grad.addColorStop(0, c1);
       grad.addColorStop(1, c2);
       ctx.fillStyle = grad;
-      ctx.fillRect(0, barY, W, barH);
+      if (g.w < 99.5) {
+        drawRoundedRectPath(ctx, bx, barY, bw, barH, Math.min(14, barH * 0.25));
+        ctx.fill();
+        ctx.clip();
+      } else {
+        ctx.fillRect(bx, barY, bw, barH);
+        ctx.beginPath();
+        ctx.rect(bx, barY, bw, barH);
+        ctx.clip();
+      }
 
       const fSize = Math.round(clamp(b.fontSize, 12, 34) * (H / 540));
       ctx.font = `700 ${fSize}px "Noto Sans Khmer", "Khmer OS", Inter, sans-serif`;
       ctx.fillStyle = b.textColor || '#ffffff';
       ctx.textBaseline = 'middle';
       ctx.textAlign = b.marquee ? 'left' : 'center';
-      ctx.beginPath();
-      ctx.rect(0, barY, W, barH);
-      ctx.clip();
       const textY = barY + barH / 2;
       if (b.marquee) {
         const tw = ctx.measureText(b.text).width + 60;
-        const span = W + tw;
-        const x = W - ((t * Math.max(80, W * 0.14)) % span);
+        const span = bw + tw;
+        const x = bx + bw - ((t * Math.max(80, W * 0.14)) % span);
         ctx.fillText(b.text, x, textY);
       } else {
-        ctx.fillText(b.text, W / 2, textY, W - 24);
+        ctx.fillText(b.text, bx + bw / 2, textY, bw - 24);
       }
       ctx.restore();
     }
@@ -834,7 +967,7 @@
       const l = state.logo;
       const img = assetsMap.get(l.dataUrl) || loadImageAsset(l.dataUrl);
       if (img && img.naturalWidth > 0) {
-        const lw = Math.max(16, Math.round((clamp(l.size, 4, 50) / 100) * W));
+        const lw = Math.max(16, Math.round((clamp(l.size, 4, 65) / 100) * W));
         const lh = Math.round(lw * (img.naturalHeight / img.naturalWidth));
         const lx = clamp((l.x / 100) * W, 0, W - lw);
         const ly = clamp((l.y / 100) * H, 0, H - lh);
@@ -1726,6 +1859,7 @@
       <div class="ve-btn-row" style="margin-bottom:10px;">
         ${['purple', 'gold', 'red', 'emerald', 'dark'].map((st) => `<button type="button" class="ve-mini-btn ${b.bgStyle === st ? 'on' : ''}" data-bst="${st}">${st.toUpperCase()}</button>`).join('')}
       </div>
+      <p style="font-size:11px;color:var(--mute);margin:0 0 9px;">👆 អូសផ្ទាំង Banner លើវីដេអូដើម្បីរំកិល ឬទាញជ្រុង/គែមដើម្បីពង្រីកពង្រួមដោយដៃ</p>
       <div class="ve-grid-2">
         <div class="ve-field">
           <label>ទំហំអក្សរ <b id="veBfsV">${b.fontSize}px</b></label>
@@ -1744,7 +1878,14 @@
       applyAndPersist(false);
     };
     body.querySelectorAll('[data-bpos]').forEach((el) => {
-      el.onclick = () => { b.pos = el.dataset.bpos; b.enabled = true; applyAndPersist(true); };
+      el.onclick = () => {
+        b.pos = el.dataset.bpos;
+        b.x = 0;
+        b.w = 100;
+        b.y = b.pos === 'top' ? 0 : Math.max(0, 100 - (Number(b.heightPct) || 11));
+        b.enabled = true;
+        applyAndPersist(true);
+      };
     });
     body.querySelectorAll('[data-bst]').forEach((el) => {
       el.onclick = () => { b.bgStyle = el.dataset.bst; b.enabled = true; applyAndPersist(true); };
@@ -1876,10 +2017,11 @@
           <button type="button" class="ve-mini-btn ${it.posPreset === 'center' ? 'on' : ''}" data-sp-pos="center">🎯 កណ្តាលអេក្រង់</button>
         </div>
 
+        <p style="font-size:11px;color:var(--mute);margin:0 0 9px;">👆 អូសផ្ទាំង Sponsor លើវីដេអូដើម្បីរំកិល ឬទាញជ្រុងដើម្បីពង្រីកពង្រួមដោយដៃ</p>
         <div class="ve-grid-2" style="margin-bottom:12px;">
           <div class="ve-field">
             <label>ទំហំផ្ទាំង (Width) <b id="veSpWV">${it.widthPct}%</b></label>
-            <input type="range" id="veSpW" min="16" max="92" value="${it.widthPct}" />
+            <input type="range" id="veSpW" min="14" max="96" step="0.5" value="${it.widthPct}" />
           </div>
           <div class="ve-field">
             <label>ភាពច្បាស់ (Opacity) <b id="veSpOV">${it.opacity}%</b></label>
@@ -1887,11 +2029,11 @@
           </div>
           <div class="ve-field">
             <label>ទីតាំង X <b id="veSpXV">${it.x}%</b></label>
-            <input type="range" id="veSpX" min="10" max="90" value="${it.x}" />
+            <input type="range" id="veSpX" min="5" max="95" step="0.5" value="${it.x}" />
           </div>
           <div class="ve-field">
             <label>ទីតាំង Y <b id="veSpYV">${it.y}%</b></label>
-            <input type="range" id="veSpY" min="10" max="90" value="${it.y}" />
+            <input type="range" id="veSpY" min="5" max="95" step="0.5" value="${it.y}" />
           </div>
         </div>
 

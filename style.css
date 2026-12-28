@@ -2386,8 +2386,6 @@ input, select, textarea { font-size: 16px; }
 .ve-blur-h-e { right: -11px; }
 .ve-ov-banner {
   position: absolute;
-  left: 0;
-  right: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2396,9 +2394,29 @@ input, select, textarea { font-size: 16px; }
   font-family: "Noto Sans Khmer", "Khmer OS", Inter, sans-serif;
   font-weight: 700;
   line-height: 1.35;
+  overflow: visible;
+  z-index: 6;
+  box-sizing: border-box;
+}
+.ve-ov-banner-text {
+  width: 100%;
   overflow: hidden;
   white-space: nowrap;
-  z-index: 6;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.ve-ov-banner.editing {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+  outline: 2px dashed rgba(163, 230, 53, 0.95);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 14px rgba(163, 230, 53, 0.35);
+}
+.ve-ov-banner .ve-blur-tag {
+  background: rgba(163, 230, 53, 0.96);
+}
+.ve-ov-banner .ve-blur-h::after {
+  background: #a3e635;
 }
 .ve-ov-logo-wrap {
   position: absolute;
@@ -2437,6 +2455,23 @@ input, select, textarea { font-size: 16px; }
   gap: 4px;
   transition: opacity 0.25s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
+  box-sizing: border-box;
+}
+.ve-ov-sponsor.editing {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+  transition: none;
+  outline: 2px dashed rgba(192, 132, 252, 0.95);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 16px rgba(168, 85, 247, 0.4);
+  border-radius: 10px;
+}
+.ve-ov-sponsor .ve-blur-tag {
+  background: linear-gradient(135deg, #c084fc, #38bdf8);
+  color: #090d1f;
+}
+.ve-ov-sponsor .ve-blur-h::after {
+  background: #c084fc;
 }
 .ve-ov-sponsor img {
   width: 100%;
