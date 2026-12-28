@@ -2400,11 +2400,32 @@ input, select, textarea { font-size: 16px; }
   white-space: nowrap;
   z-index: 6;
 }
-.ve-ov-logo {
+.ve-ov-logo-wrap {
   position: absolute;
+  z-index: 7;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.ve-ov-logo-wrap.editing {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+  outline: 2px dashed rgba(190, 242, 100, 0.92);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 14px rgba(190, 242, 100, 0.3);
+  border-radius: 6px;
+}
+.ve-ov-logo-wrap .ve-blur-tag {
+  background: rgba(190, 242, 100, 0.96);
+}
+.ve-ov-logo-wrap .ve-blur-h::after {
+  background: #bef264;
+}
+.ve-ov-logo {
+  display: block;
+  width: 100%;
+  height: auto;
   object-fit: contain;
   pointer-events: none;
-  z-index: 7;
   filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
 }
 .ve-ov-sponsor {

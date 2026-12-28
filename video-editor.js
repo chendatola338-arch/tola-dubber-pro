@@ -359,20 +359,48 @@
 
   let activeBlurDrag = null;
 
+  function startOverlayPointerDrag(boxEl, ev, onMoveCb, onEndCb) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    activeBlurDrag = { pointerId: ev.pointerId };
+    try { boxEl.setPointerCapture(ev.pointerId); } catch (_) {}
+
+    const onMove = (mEv) => {
+      if (!activeBlurDrag || mEv.pointerId !== activeBlurDrag.pointerId) return;
+      mEv.preventDefault();
+      onMoveCb(mEv);
+    };
+    const onEnd = (uEv) => {
+      if (!activeBlurDrag || uEv.pointerId !== activeBlurDrag.pointerId) return;
+      activeBlurDrag = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      try { boxEl.releasePointerCapture(uEv.pointerId); } catch (_) {}
+      if (onEndCb) onEndCb(uEv);
+    };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  }
+
+  function syncSliders(pairs, obj) {
+    pairs.forEach(([inId, lblId, key]) => {
+      const inp = $id(inId);
+      const lbl = $id(lblId);
+      const val = Math.round((Number(obj[key]) || 0) * 10) / 10;
+      if (inp) inp.value = val;
+      if (lbl) lbl.textContent = val + '%';
+    });
+  }
+
   function syncBlurSlidersFromBox(box) {
-    const map = [
+    syncSliders([
       ['veBx', 'veBxV', 'x'],
       ['veBy', 'veByV', 'y'],
       ['veBw', 'veBwV', 'w'],
       ['veBh', 'veBhV', 'h']
-    ];
-    map.forEach(([inId, lblId, key]) => {
-      const inp = $id(inId);
-      const lbl = $id(lblId);
-      const val = Math.round(box[key] * 10) / 10;
-      if (inp) inp.value = val;
-      if (lbl) lbl.textContent = val + '%';
-    });
+    ], box);
   }
 
   function bindBlurBoxInteractions(ov) {
@@ -382,103 +410,139 @@
         const idx = Number(boxEl.dataset.blurIdx);
         const box = state.blur.boxes[idx];
         if (!box) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-
-        const handleEl = ev.target && ev.target.closest ? ev.target.closest('[data-blur-h]') : null;
-        const mode = handleEl ? handleEl.dataset.blurH : 'move';
         const rect = ov.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
 
+        const handleEl = ev.target && ev.target.closest ? ev.target.closest('[data-blur-h]') : null;
+        const mode = handleEl ? handleEl.dataset.blurH : 'move';
         const changedSelection = state.blur.selectedIdx !== idx;
         state.blur.selectedIdx = idx;
         state.blur.enabled = true;
 
-        activeBlurDrag = {
-          pointerId: ev.pointerId,
+        const startClientX = ev.clientX;
+        const startClientY = ev.clientY;
+        const startX = Number(box.x) || 0;
+        const startY = Number(box.y) || 0;
+        const startW = Number(box.w) || 20;
+        const startH = Number(box.h) || 12;
+
+        startOverlayPointerDrag(
           boxEl,
-          ovRect: rect,
-          idx,
-          mode,
-          startClientX: ev.clientX,
-          startClientY: ev.clientY,
-          startX: Number(box.x) || 0,
-          startY: Number(box.y) || 0,
-          startW: Number(box.w) || 20,
-          startH: Number(box.h) || 12,
-          changedSelection
-        };
+          ev,
+          (mEv) => {
+            const dxPct = ((mEv.clientX - startClientX) / rect.width) * 100;
+            const dyPct = ((mEv.clientY - startClientY) / rect.height) * 100;
+            const minW = 6;
+            const minH = 4;
+            let nx = startX, ny = startY, nw = startW, nh = startH;
 
-        try { boxEl.setPointerCapture(ev.pointerId); } catch (_) {}
+            if (mode === 'move') {
+              nx = clamp(startX + dxPct, 0, 100 - nw);
+              ny = clamp(startY + dyPct, 0, 100 - nh);
+            } else {
+              if (mode.includes('e')) nw = clamp(startW + dxPct, minW, 100 - startX);
+              if (mode.includes('s')) nh = clamp(startH + dyPct, minH, 100 - startY);
+              if (mode.includes('w')) {
+                nx = clamp(startX + dxPct, 0, startX + startW - minW);
+                nw = startW + (startX - nx);
+              }
+              if (mode.includes('n')) {
+                ny = clamp(startY + dyPct, 0, startY + startH - minH);
+                nh = startH + (startY - ny);
+              }
+            }
+            box.x = Math.round(nx * 10) / 10;
+            box.y = Math.round(ny * 10) / 10;
+            box.w = Math.round(nw * 10) / 10;
+            box.h = Math.round(nh * 10) / 10;
 
-        const onMove = (mEv) => {
-          if (!activeBlurDrag || mEv.pointerId !== activeBlurDrag.pointerId) return;
-          mEv.preventDefault();
-          const d = activeBlurDrag;
-          const dxPct = ((mEv.clientX - d.startClientX) / d.ovRect.width) * 100;
-          const dyPct = ((mEv.clientY - d.startClientY) / d.ovRect.height) * 100;
-          const minW = 6;
-          const minH = 4;
-          let nx = d.startX;
-          let ny = d.startY;
-          let nw = d.startW;
-          let nh = d.startH;
+            boxEl.style.left = box.x + '%';
+            boxEl.style.top = box.y + '%';
+            boxEl.style.width = box.w + '%';
+            boxEl.style.height = box.h + '%';
+            syncBlurSlidersFromBox(box);
+          },
+          () => {
+            saveState();
+            updateStatusChrome();
+            if (changedSelection) applyAndPersist(true);
+            else lastOverlayRenderKey = '';
+          }
+        );
+      });
+    });
+  }
 
-          if (d.mode === 'move') {
-            nx = clamp(d.startX + dxPct, 0, 100 - nw);
-            ny = clamp(d.startY + dyPct, 0, 100 - nh);
+  function bindLogoBoxInteractions(ov) {
+    if (!ov || state.activeTab !== 'logo') return;
+    const logoEl = ov.querySelector('.ve-ov-logo-wrap.editing[data-logo-box]');
+    if (!logoEl) return;
+    logoEl.addEventListener('pointerdown', (ev) => {
+      const l = state.logo;
+      const ovRect = ov.getBoundingClientRect();
+      const boxRect = logoEl.getBoundingClientRect();
+      if (!ovRect.width || !ovRect.height) return;
+
+      const handleEl = ev.target && ev.target.closest ? ev.target.closest('[data-logo-h]') : null;
+      const mode = handleEl ? handleEl.dataset.logoH : 'move';
+      l.enabled = true;
+      l.preset = 'custom';
+
+      const startClientX = ev.clientX;
+      const startClientY = ev.clientY;
+      const startX = Number(l.x) || 0;
+      const startY = Number(l.y) || 0;
+      const startSize = clamp(Number(l.size) || 15, 5, 60);
+      const startHPct = Math.max(2, (boxRect.height / ovRect.height) * 100);
+      const aspectPerWidthPct = startHPct / startSize;
+
+      startOverlayPointerDrag(
+        logoEl,
+        ev,
+        (mEv) => {
+          const dxPct = ((mEv.clientX - startClientX) / ovRect.width) * 100;
+          const dyPct = ((mEv.clientY - startClientY) / ovRect.height) * 100;
+          let nx = startX;
+          let ny = startY;
+          let nSize = startSize;
+
+          if (mode === 'move') {
+            nx = clamp(startX + dxPct, 0, Math.max(0, 100 - nSize));
+            ny = clamp(startY + dyPct, 0, Math.max(0, 100 - startHPct));
           } else {
-            if (d.mode.includes('e')) {
-              nw = clamp(d.startW + dxPct, minW, 100 - d.startX);
+            const dxDelta = mode.includes('e') ? dxPct : -dxPct;
+            const dyDelta = (mode.includes('s') ? dyPct : -dyPct) / Math.max(0.2, aspectPerWidthPct);
+            const delta = Math.abs(dxPct) >= Math.abs(dyPct) ? dxDelta : dyDelta;
+            const maxAllowed = mode.includes('w') ? Math.min(60, startX + startSize) : Math.min(60, 100 - startX);
+            nSize = clamp(startSize + delta, 5, Math.max(5, maxAllowed));
+            if (mode.includes('w')) {
+              nx = clamp(startX + (startSize - nSize), 0, 95);
             }
-            if (d.mode.includes('s')) {
-              nh = clamp(d.startH + dyPct, minH, 100 - d.startY);
-            }
-            if (d.mode.includes('w')) {
-              const maxLeft = d.startX + d.startW - minW;
-              nx = clamp(d.startX + dxPct, 0, maxLeft);
-              nw = d.startW + (d.startX - nx);
-            }
-            if (d.mode.includes('n')) {
-              const maxTop = d.startY + d.startH - minH;
-              ny = clamp(d.startY + dyPct, 0, maxTop);
-              nh = d.startH + (d.startY - ny);
+            if (mode.includes('n')) {
+              const newHPct = nSize * aspectPerWidthPct;
+              ny = clamp(startY + (startHPct - newHPct), 0, 95);
             }
           }
 
-          box.x = Math.round(nx * 10) / 10;
-          box.y = Math.round(ny * 10) / 10;
-          box.w = Math.round(nw * 10) / 10;
-          box.h = Math.round(nh * 10) / 10;
+          l.x = Math.round(nx * 10) / 10;
+          l.y = Math.round(ny * 10) / 10;
+          l.size = Math.round(nSize * 10) / 10;
 
-          d.boxEl.style.left = box.x + '%';
-          d.boxEl.style.top = box.y + '%';
-          d.boxEl.style.width = box.w + '%';
-          d.boxEl.style.height = box.h + '%';
-          syncBlurSlidersFromBox(box);
-        };
-
-        const onEnd = (uEv) => {
-          if (!activeBlurDrag || uEv.pointerId !== activeBlurDrag.pointerId) return;
-          const wasSelChange = activeBlurDrag.changedSelection;
-          activeBlurDrag = null;
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onEnd);
-          window.removeEventListener('pointercancel', onEnd);
-          try { boxEl.releasePointerCapture(uEv.pointerId); } catch (_) {}
+          logoEl.style.left = l.x + '%';
+          logoEl.style.top = l.y + '%';
+          logoEl.style.width = l.size + '%';
+          syncSliders([
+            ['veLx', 'veLxV', 'x'],
+            ['veLy', 'veLyV', 'y'],
+            ['veLs', 'veLsV', 'size']
+          ], l);
+        },
+        () => {
           saveState();
           updateStatusChrome();
-          if (wasSelChange) {
-            applyAndPersist(true);
-          } else {
-            lastOverlayRenderKey = '';
-          }
-        };
-
-        window.addEventListener('pointermove', onMove, { passive: false });
-        window.addEventListener('pointerup', onEnd);
-        window.addEventListener('pointercancel', onEnd);
-      });
+          lastOverlayRenderKey = '';
+        }
+      );
     });
   }
 
@@ -561,7 +625,17 @@
 
     if (hasLogoActive()) {
       const l = state.logo;
-      html += `<img class="ve-ov-logo" src="${l.dataUrl}" alt="" style="left:${l.x}%;top:${l.y}%;width:${l.size}%;opacity:${(l.opacity || 90) / 100};" />`;
+      const isEditingLogo = state.activeTab === 'logo';
+      const logoHandles = isEditingLogo
+        ? `<span class="ve-blur-tag">Logo · អូសរំកិល / ពង្រីក</span>`
+          + ['nw', 'ne', 'se', 'sw']
+            .map((h) => `<span class="ve-blur-h ve-blur-h-${h}" data-logo-h="${h}"></span>`)
+            .join('')
+        : '';
+      html += `<div class="ve-ov-logo-wrap${isEditingLogo ? ' editing selected' : ''}" data-logo-box="1" style="left:${l.x}%;top:${l.y}%;width:${l.size}%;">`
+        + `<img class="ve-ov-logo" src="${l.dataUrl}" alt="" style="opacity:${(l.opacity || 90) / 100};" draggable="false" />`
+        + logoHandles
+        + `</div>`;
     }
 
     if (hasSponsorActive()) {
@@ -579,6 +653,7 @@
 
     ov.innerHTML = html;
     bindBlurBoxInteractions(ov);
+    bindLogoBoxInteractions(ov);
     updateSponsorTimelineLiveHighlight(t, d);
   }
 
@@ -1619,7 +1694,7 @@
       <div class="ve-grid-2">
         <div class="ve-field">
           <label>ទំហំ Logo (Size) <b id="veLsV">${l.size}%</b></label>
-          <input type="range" id="veLs" min="5" max="45" value="${l.size}" />
+          <input type="range" id="veLs" min="5" max="60" step="0.5" value="${l.size}" />
         </div>
         <div class="ve-field">
           <label>ភាពច្បាស់ (Opacity) <b id="veLoV">${l.opacity}%</b></label>
@@ -1627,11 +1702,11 @@
         </div>
         <div class="ve-field">
           <label>ទីតាំង X <b id="veLxV">${l.x}%</b></label>
-          <input type="range" id="veLx" min="0" max="92" value="${l.x}" />
+          <input type="range" id="veLx" min="0" max="95" step="0.5" value="${l.x}" />
         </div>
         <div class="ve-field">
           <label>ទីតាំង Y <b id="veLyV">${l.y}%</b></label>
-          <input type="range" id="veLy" min="0" max="90" value="${l.y}" />
+          <input type="range" id="veLy" min="0" max="95" step="0.5" value="${l.y}" />
         </div>
       </div>
     `;
