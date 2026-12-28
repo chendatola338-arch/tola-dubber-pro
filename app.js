@@ -2475,61 +2475,74 @@ async function listenNisay(resumed) {
 
   const srcLangEl = $('nisaySrcLang');
   const srcLang = srcLangEl ? srcLangEl.value : 'zh';
-  let transcribePrompt = '以下是中文影视剧原声对白，忽略背景音乐、哭声及杂音，准确听写普通话对白。';
-  if (srcLang === 'en') {
-    transcribePrompt = 'Transcribe drama dialogue verbatim, ignoring background music, crying and noise.';
-  } else if (srcLang === 'auto') {
-    transcribePrompt = 'Transcribe spoken dialogue verbatim with millisecond timestamps, ignoring background music and noise.';
-  } else if (srcLang === 'ko') {
-    transcribePrompt = '드라마 대사를 정확히 전사하고 배경 음악과 울음소리는 무시하세요.';
-  } else if (srcLang === 'th') {
-    transcribePrompt = 'ถอดเสียงบทสนทนาละครอย่างถูกต้อง โดยละเว้นเสียงดนตรีประกอบและเสียงร้องไห้';
-  } else if (srcLang === 'ja') {
-    transcribePrompt = 'ドラマの対話を正確に文字起こしし、BGMや泣き声は無視してください。';
-  }
+  const transModelEl = $('nisayTransModel');
+  const selectedSttModel = (transModelEl && transModelEl.value === 'gemini-4-helium-stt') ? 'gemini-4-helium-stt' : 'nisay-transcribe';
+  const genderDetEl = $('nisayGenderDet');
+  const genderDetOn = genderDetEl ? genderDetEl.checked : true;
+  const diarizeEl = $('nisayDiarize');
+  const diarizeOn = diarizeEl ? diarizeEl.checked : true;
+  const autoFbEl = $('nisayAutoFallback');
+  const autoFallbackOn = autoFbEl ? autoFbEl.checked : true;
+  const transcribePrompt = 'Names and rare vocabulary only.';
 
-  // Ordered for model diversity + instant failover: primary -> diverse STT model -> CF worker proxies
-  const endpoints = [
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'nisay-transcribe', timeout: 20000 },
-    { url: 'https://api.nisay.store/v1/audio/transcriptions', useAuthHeader: true, model: 'gemini-4-hydrogen-stt', timeout: 20000 },
-    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'nisay-transcribe', timeout: 24000 },
-    { url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey), useAuthHeader: false, model: 'gemini-4-hydrogen-stt', timeout: 26000 }
-  ];
+  const makeSttRequestId = () => 'transcribe-' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : (Date.now() + '-' + Math.random().toString(36).slice(2, 10)));
+  const proxySttUrl = 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/audio/transcriptions?key=' + encodeURIComponent(nisayKey);
+  const directSttUrl = 'https://api.nisay.store/v1/audio/transcriptions';
+
+  // Strict One-Way Fallback Chain per NISAY Transcribe v5.5:
+  // nisay-transcribe NEVER falls back to gemini-4-helium-stt; gemini-4-helium-stt can failback to nisay-transcribe.
+  const sttModelChain = (selectedSttModel === 'gemini-4-helium-stt' && autoFallbackOn)
+    ? ['gemini-4-helium-stt', 'nisay-transcribe']
+    : [selectedSttModel];
 
   let lastServerErr = '';
   let serverErrorCount = 0;
 
-  async function callSttEndpoint(ep, chunkFile, externalSignal) {
+  async function callSttEndpoint(url, useAuthHeader, modelId, chunkFile, requestId, timeoutMs, externalSignal) {
     const controller = new AbortController();
     const onExtAbort = () => controller.abort();
     if (externalSignal) {
       if (externalSignal.aborted) controller.abort();
       else externalSignal.addEventListener('abort', onExtAbort, { once: true });
     }
-    const timeoutId = setTimeout(() => controller.abort(), ep.timeout || 20000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const form = new FormData();
       form.append('file', chunkFile, chunkFile.name || 'audio.wav');
-      form.append('model', ep.model || 'nisay-transcribe');
+      form.append('model', modelId);
       form.append('language', (srcLang && srcLang !== 'auto') ? srcLang : 'auto');
       form.append('response_format', 'verbose_json');
+      if (modelId === 'nisay-transcribe') {
+        const effGender = (genderDetOn || selectedSttModel === 'gemini-4-helium-stt') ? 'on' : 'off';
+        form.append('gender_detection', effGender);
+        form.append('diarize', diarizeOn ? 'true' : 'false');
+      }
       form.append('prompt', transcribePrompt);
 
-      const reqHeaders = {};
-      if (ep.useAuthHeader) reqHeaders['Authorization'] = 'Bearer ' + nisayKey;
+      const reqHeaders = { 'X-Request-Id': requestId };
+      if (useAuthHeader) reqHeaders['Authorization'] = 'Bearer ' + nisayKey;
 
-      const resp = await fetch(ep.url, { method: 'POST', headers: reqHeaders, body: form, signal: controller.signal });
-      if (resp.status === 422) return [];
-      if (resp.status === 403) {
-        const fatalErr = new Error('NISAY 403 Forbidden: API key expired or invalid.');
+      const resp = await fetch(url, { method: 'POST', headers: reqHeaders, body: form, signal: controller.signal });
+      if (resp.status === 422) {
+        const emptyNoSpeech = [];
+        emptyNoSpeech._fastFail422 = true;
+        return emptyNoSpeech;
+      }
+      if (resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 404) {
+        const errBody = await resp.json().catch(() => ({}));
+        const fatalErr = new Error('NISAY ' + resp.status + ': ' + (errBody.error?.message || 'Request rejected or invalid key.'));
         fatalErr.fatal = true;
         throw fatalErr;
       }
-      if (!resp.ok) {
+      if (resp.status === 429 || resp.status >= 500 || !resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         const errMsg = errData.error?.message || ('HTTP ' + resp.status);
+        const retryAfterRaw = Number(resp.headers.get('Retry-After'));
         lastServerErr = errMsg;
-        throw new Error(errMsg);
+        const retryErr = new Error(errMsg);
+        retryErr.retryAfterSec = Number.isFinite(retryAfterRaw) && retryAfterRaw > 0 ? retryAfterRaw : 0;
+        retryErr.retryable = true;
+        throw retryErr;
       }
       const data = await resp.json();
       const segs = data.segments || [];
@@ -2549,24 +2562,35 @@ async function listenNisay(resumed) {
   }
 
   async function transcribeOneChunk(chunkFile, partLabel) {
-    try {
-      // Hedge primary against diverse backup STT model after 8.5s to crush tail latency
-      return await raceHedgedRequest(
-        (sig) => callSttEndpoint(endpoints[0], chunkFile, sig),
-        (sig) => callSttEndpoint(endpoints[1], chunkFile, sig),
-        8500
-      );
-    } catch (err) {
-      if (err && err.fatal) throw err;
-    }
+    for (let mIdx = 0; mIdx < sttModelChain.length; mIdx++) {
+      const modelId = sttModelChain[mIdx];
+      // Keep the SAME X-Request-Id across same-model retries so resumable 503 jobs continue cleanly!
+      const requestId = makeSttRequestId();
+      const timeoutMs = modelId === 'gemini-4-helium-stt' ? 220000 : 180000;
+      const maxAttempts = modelId === 'nisay-transcribe' ? 4 : (mIdx === 0 ? 2 : 1);
 
-    for (let idx = 2; idx < endpoints.length; idx++) {
-      blog('↻ ' + (partLabel || 'Audio') + ': switching to backup server (' + endpoints[idx].model + ')…', 'w');
-      await sleep(250);
-      try {
-        return await callSttEndpoint(endpoints[idx], chunkFile, null);
-      } catch (err) {
-        if (err && err.fatal) throw err;
+      if (mIdx > 0) {
+        blog('↻ ' + (partLabel || 'Audio') + ': failing back to NISAY Transcribe…', 'w');
+      }
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          // Alternate proxy/direct hedged cleanly on attempt 0..1 to avoid iOS CORS hangs without changing model
+          const primaryIsProxy = (attempt % 2 === 0);
+          return await raceHedgedRequest(
+            (sig) => callSttEndpoint(primaryIsProxy ? proxySttUrl : directSttUrl, !primaryIsProxy, modelId, chunkFile, requestId, timeoutMs, sig),
+            (sig) => callSttEndpoint(primaryIsProxy ? directSttUrl : proxySttUrl, primaryIsProxy, modelId, chunkFile, requestId, timeoutMs, sig),
+            7000
+          );
+        } catch (err) {
+          if (err && err.fatal) throw err;
+          if (attempt + 1 < maxAttempts) {
+            const backoffSec = err && err.retryAfterSec ? err.retryAfterSec : Math.min(8, 2 * (attempt + 1));
+            const waitMs = Math.min((backoffSec * 1000) + Math.round(Math.random() * 600), 20000);
+            blog('↻ ' + (partLabel || 'Audio') + ' (' + (attempt + 1) + '/' + maxAttempts + '): ' + (lastServerErr || 'busy') + ' — retrying in ' + (waitMs / 1000).toFixed(1) + 's…', 'w');
+            await sleep(waitMs);
+          }
+        }
       }
     }
     return null;
@@ -2575,7 +2599,7 @@ async function listenNisay(resumed) {
   const allCues = [];
   if (a && a.total > 0) {
     const totalChunks = a.total;
-    const CHUNK_CONC = Math.min(4, totalChunks);
+    const CHUNK_CONC = Math.min(3, totalChunks);
     log('NISAY Turbo Transcribing ' + totalChunks + ' parts (' + CHUNK_CONC + ' parallel streams)…');
 
     const pcmChunks = new Array(totalChunks);
@@ -2705,7 +2729,9 @@ async function listenNisay(resumed) {
         }
 
         const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
-        const segGender = segTag.includes('female') ? 'f' : segTag.includes('male') ? 'm' : '';
+        const segGender = /(?:female|girl|oldwomen|woman)/i.test(segTag)
+          ? 'f'
+          : (/(?:^|[^a-z])(?:male|boy|oldman|man)(?:[^a-z]|$)/i.test(segTag) ? 'm' : '');
         const defaultG = segGender || acousticGender || '';
         const spk = seg.speaker || (defaultG === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)');
 
@@ -2737,7 +2763,9 @@ async function listenNisay(resumed) {
         const text = String(seg.text || '').trim();
         if (!text) return;
         const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
-        const segGender = segTag.includes('female') ? 'f' : segTag.includes('male') ? 'm' : '';
+        const segGender = /(?:female|girl|oldwomen|woman)/i.test(segTag)
+          ? 'f'
+          : (/(?:^|[^a-z])(?:male|boy|oldman|man)(?:[^a-z]|$)/i.test(segTag) ? 'm' : '');
         allCues.push({
           t: Math.max(0, sSec),
           s: Math.max(0, sSec),
@@ -3034,11 +3062,30 @@ async function translateNisay() {
       ? { prev_context: prevContext, translate_lines: linesPayload }
       : { translate_lines: linesPayload };
 
+    const trModelEl = $('nisayTrModel');
+    const selectedTrModel = (trModelEl && trModelEl.value) ? trModelEl.value : 'gpt-5.6-luna';
+    const trFbEl = $('nisayAutoFallback');
+    const trAutoFallback = trFbEl ? trFbEl.checked : true;
+    const TRANSLATE_CHAINS = {
+      'gpt-5.6-luna': ['gpt-5.6-luna', 'muse-spark', 'gpt-6-luna', 'gemini-4-helium', 'qwen-4', 'qwen-3.6', 'claude-haiku-5-5', 'gpt-5.6-terra'],
+      'gpt-6.3-astra': ['gpt-6.3-astra', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'qwen-4', 'gpt-5.6-sol', 'gemini-4-helium', 'claude-haiku-5-5'],
+      'gpt-6-luna': ['gpt-6-luna', 'muse-spark', 'gpt-5.6-luna', 'qwen-4', 'gemini-4-helium', 'claude-haiku-5-5', 'gpt-5.6-terra'],
+      'claude-haiku-5-5': ['claude-haiku-5-5', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'gemini-4-helium', 'gpt-5.6-terra'],
+      'gemini-4-helium': ['gemini-4-helium', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'qwen-4', 'claude-haiku-5-5'],
+      'gpt-5.6-sol': ['gpt-5.6-sol', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'gemini-4-helium', 'gpt-5.6-terra'],
+      'gpt-5.6-terra': ['gpt-5.6-terra', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'claude-haiku-5-5', 'gemini-4-helium'],
+      'muse-spark': ['muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'gemini-4-helium', 'qwen-4', 'qwen-3.6', 'claude-haiku-5-5', 'gpt-5.6-terra'],
+      'qwen-4': ['qwen-4', 'qwen-3.6', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'gemini-4-helium'],
+      'qwen-3.6': ['qwen-3.6', 'qwen-4', 'muse-spark', 'gpt-5.6-luna', 'gpt-6-luna', 'gemini-4-helium']
+    };
+    const modelOrder = trAutoFallback ? (TRANSLATE_CHAINS[selectedTrModel] || [selectedTrModel, 'muse-spark', 'gpt-5.6-luna', 'gemini-4-helium']) : [selectedTrModel];
+    const proxyChatUrl = 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey);
+    const directChatUrl = 'https://api.nisay.store/v1/chat/completions';
     const routes = [
-      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 15000 },
-      { type: 'chat', url: 'https://api.nisay.store/v1/chat/completions', useAuth: true, model: 'gemini-4-hydrogen-low', timeout: 15000 },
-      { type: 'chat', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/chat/completions?key=' + encodeURIComponent(nisayKey), useAuth: false, model: 'gemini-4-hydrogen-translate', timeout: 18000 },
-      { type: 'translate', url: 'https://api.nisay.store/v1/translate', useAuth: true, model: 'gemini-4-hydrogen-translate', timeout: 18000 }
+      { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[0], timeout: 22000 },
+      { type: 'chat', url: directChatUrl, useAuth: true, model: modelOrder[1] || modelOrder[0], timeout: 22000 },
+      { type: 'chat', url: proxyChatUrl, useAuth: false, model: modelOrder[2] || 'gemini-4-helium', timeout: 22000 },
+      { type: 'translate', url: 'https://autumn-smoke-5a70.chendatola338.workers.dev/nisay/v1/translate?key=' + encodeURIComponent(nisayKey), useAuth: false, model: modelOrder[0], timeout: 24000 }
     ];
 
     async function callTranslateRoute(rt, externalSignal) {
