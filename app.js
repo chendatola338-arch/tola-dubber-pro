@@ -753,7 +753,9 @@ return _0x10dd(out);
 function buildVoiceHint(seg) {
   if (!seg) return 'unknown';
   if (seg._sttGender === 'f' || seg._sttGender === 'm') {
-    return seg._sttGender === 'f' ? 'female_stt' : 'male_stt';
+    const label = seg._sttGender === 'f' ? 'female' : 'male';
+    const strong = (Number(seg._sttConf) || 0) >= 0.70;
+    return strong ? ('verified_' + label + '_acoustic_v2') : ('probable_' + label + '_stt');
   }
   const p = seg.pitch || 0;
   const c = seg._pitchClarity || 0;
@@ -2628,6 +2630,45 @@ async function listenNisay(resumed) {
       return maxAbs < 0.004;
     };
 
+    // Clean 70 Hz highpass + gentle peak normalization (matches NISAY Acoustic Pro v2 16 kHz mono WAV contract)
+    const preprocessSpeechPcm16k = (pcm) => {
+      if (!pcm || !pcm.length) return pcm;
+      const out = new Float32Array(pcm.length);
+      let prevX = pcm[0], prevY = 0, maxAbs = 0;
+      out[0] = pcm[0];
+      for (let i = 1; i < pcm.length; i++) {
+        const x = pcm[i];
+        const y = x - prevX + 0.972 * prevY; // ~72 Hz highpass @ 16 kHz keeps 80Hz male fundamental & female formants
+        out[i] = y;
+        prevX = x; prevY = y;
+        const aVal = Math.abs(y);
+        if (aVal > maxAbs) maxAbs = aVal;
+      }
+      if (maxAbs > 0.005 && maxAbs < 0.40) {
+        const gain = Math.min(3.5, 0.85 / maxAbs);
+        for (let i = 0; i < out.length; i++) out[i] = Math.max(-1, Math.min(1, out[i] * gain));
+      }
+      return out;
+    };
+
+    const parseSttMeta = (seg, chunkIdx) => {
+      const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
+      const segGender = /(?:female|girl|oldwomen|woman)/i.test(segTag)
+        ? 'f'
+        : (/(?:^|[^a-z])(?:male|boy|oldman|man)(?:[^a-z]|$)/i.test(segTag) ? 'm' : '');
+      const rawSpk = String(seg.speaker || '').trim();
+      const rawConf = Number(seg.gender_confidence);
+      const sttConf = Number.isFinite(rawConf) && rawConf > 0 ? rawConf : (segGender ? 0.85 : 0);
+      const sttF0 = Number(seg.voice_f0_hz) || 0;
+      return {
+        segGender,
+        rawSpk,
+        spkCluster: rawSpk ? ('c' + chunkIdx + '_' + rawSpk) : '',
+        sttConf,
+        sttF0
+      };
+    };
+
     await Promise.all(Array.from({ length: CHUNK_CONC }, async (_, workerIdx) => {
       if (workerIdx > 0) await sleep(40 * workerIdx);
       while (true) {
@@ -2643,7 +2684,8 @@ async function listenNisay(resumed) {
         if (isSilentPcm(chunkPcm)) {
           rawSegments = [];
         } else {
-          const wavBuf = wav(chunkPcm, 16000);
+          const cleanPcm = preprocessSpeechPcm16k(chunkPcm);
+          const wavBuf = wav(cleanPcm, 16000);
           const chunkFile = new File([wavBuf], `part_${k + 1}.wav`, { type: 'audio/wav' });
           chunkFiles[k] = chunkFile;
           rawSegments = await transcribeOneChunk(chunkFile, partLabel);
@@ -2728,12 +2770,10 @@ async function listenNisay(resumed) {
           }
         }
 
-        const segTag = String(seg.gender || seg.voice_class || seg.voice_tag || '').toLowerCase();
-        const segGender = /(?:female|girl|oldwomen|woman)/i.test(segTag)
-          ? 'f'
-          : (/(?:^|[^a-z])(?:male|boy|oldman|man)(?:[^a-z]|$)/i.test(segTag) ? 'm' : '');
-        const defaultG = segGender || acousticGender || '';
-        const spk = seg.speaker || (defaultG === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)');
+        const meta = parseSttMeta(seg, k);
+        if (!pitch && meta.sttF0 > 0) pitch = Math.round(meta.sttF0);
+        const defaultG = meta.segGender || acousticGender || '';
+        const spk = meta.rawSpk || (defaultG === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)');
 
         allCues.push({
           t: Math.max(0, sSec),
@@ -2742,11 +2782,14 @@ async function listenNisay(resumed) {
           text: text,
           km: '',
           speaker: spk,
+          _rawSpeaker: meta.rawSpk,
+          _spkCluster: meta.spkCluster,
           pitch: pitch,
           _pitchClarity: pitchClarity,
           _pitchFrames: pitchFrames,
           acousticGender: acousticGender,
-          _sttGender: segGender,
+          _sttGender: meta.segGender,
+          _sttConf: meta.sttConf,
           g: defaultG
         });
       });
@@ -2766,14 +2809,20 @@ async function listenNisay(resumed) {
         const segGender = /(?:female|girl|oldwomen|woman)/i.test(segTag)
           ? 'f'
           : (/(?:^|[^a-z])(?:male|boy|oldman|man)(?:[^a-z]|$)/i.test(segTag) ? 'm' : '');
+        const rawSpk = String(seg.speaker || '').trim();
+        const rawConf = Number(seg.gender_confidence);
+        const sttConf = Number.isFinite(rawConf) && rawConf > 0 ? rawConf : (segGender ? 0.85 : 0);
         allCues.push({
           t: Math.max(0, sSec),
           s: Math.max(0, sSec),
           e: Math.max(sSec + 0.4, eSec),
           text: text,
           km: '',
-          speaker: segGender === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)',
+          speaker: rawSpk || (segGender === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)'),
+          _rawSpeaker: rawSpk,
+          _spkCluster: rawSpk ? ('c0_' + rawSpk) : '',
           _sttGender: segGender,
+          _sttConf: sttConf,
           g: segGender
         });
       });
@@ -2891,25 +2940,32 @@ function resolveSegmentGenders(segments) {
       ? (pitch >= 182 ? 'f' : (pitch >= 70 && pitch <= 155) ? 'm' : '')
       : '';
 
+    const sttConf = Number(s._sttConf) || (sttG ? 0.85 : 0);
+    const strongSttG = (sttG && (sttConf >= 0.70 || sttG === medPitchG || sttG === kmParticleG)) ? sttG : '';
+
     if (semG === 'f' || semG === 'm') {
       s.g = semG;
       s._aiGender = semG;
       s._gConf = 'semantic';
-    } else if (aiG && (!strongPitchG || aiG === strongPitchG)) {
-      s.g = aiG;
-      s._gConf = medPitchG === aiG ? 'ai_acoustic' : 'ai_explicit';
-    } else if (kmParticleG && (!strongPitchG || kmParticleG === strongPitchG)) {
-      s.g = kmParticleG;
-      s._gConf = 'semantic';
+    } else if (strongSttG) {
+      // Trust verified server-side Acoustic Pro v2 vocal-tract audio over text-only AI guesses
+      s.g = strongSttG;
+      s._gConf = 'stt_acoustic_strong';
     } else if (strongPitchG) {
       s.g = strongPitchG;
       s._gConf = 'acoustic_strong';
-    } else if (aiG) {
+    } else if (aiG && medPitchG === aiG) {
       s.g = aiG;
-      s._gConf = 'ai_explicit';
+      s._gConf = 'ai_acoustic';
+    } else if (kmParticleG && (!sttG || kmParticleG === sttG)) {
+      s.g = kmParticleG;
+      s._gConf = 'semantic';
     } else if (sttG) {
       s.g = sttG;
       s._gConf = 'stt_explicit';
+    } else if (aiG) {
+      s.g = aiG;
+      s._gConf = 'ai_explicit';
     } else if (medPitchG) {
       s.g = medPitchG;
       s._gConf = 'pitch_med';
@@ -2919,9 +2975,30 @@ function resolveSegmentGenders(segments) {
     }
   });
 
-  // Pass 2: Character Role Consistency (if AI identified a recurring character tag s._role, unify outlier lines)
+  // Pass 2A: Diarized Speaker Cluster Voting (NISAY S0/S1/S2 per-chunk diarization groups same speaker cleanly)
+  const spkVotes = new Map();
+  const weightOf = (conf) => conf === 'semantic' ? 5 : conf === 'stt_acoustic_strong' ? 4 : conf === 'acoustic_strong' ? 3 : conf === 'ai_acoustic' ? 3 : conf === 'stt_explicit' ? 2 : conf === 'ai_explicit' ? 2 : 1;
+  segments.forEach(s => {
+    const clus = s._spkCluster;
+    if (!clus || (s.g !== 'm' && s.g !== 'f')) return;
+    if (!spkVotes.has(clus)) spkVotes.set(clus, { m: 0, f: 0 });
+    spkVotes.get(clus)[s.g] += weightOf(s._gConf);
+  });
+  segments.forEach(s => {
+    const clus = s._spkCluster;
+    const v = clus ? spkVotes.get(clus) : null;
+    if (!v || s._gConf === 'semantic' || s._gConf === 'stt_acoustic_strong' || s._gConf === 'acoustic_strong') return;
+    if (v.m >= v.f + 3 && s.g !== 'm') {
+      s.g = 'm';
+      s._gConf = 'speaker_voted';
+    } else if (v.f >= v.m + 3 && s.g !== 'f') {
+      s.g = 'f';
+      s._gConf = 'speaker_voted';
+    }
+  });
+
+  // Pass 2B: Character Role Consistency (if AI identified a recurring character tag s._role, unify outlier lines)
   const roleVotes = new Map();
-  const weightOf = (conf) => conf === 'semantic' ? 4 : conf === 'ai_acoustic' ? 3 : conf === 'acoustic_strong' ? 3 : conf === 'ai_explicit' ? 2 : 1;
   segments.forEach(s => {
     const role = String(s._role || '').trim().toLowerCase();
     if (!role || role === 'unknown' || role === 'other' || role === 'speaker' || (s.g !== 'm' && s.g !== 'f')) return;
@@ -2932,7 +3009,7 @@ function resolveSegmentGenders(segments) {
   segments.forEach(s => {
     const role = String(s._role || '').trim().toLowerCase();
     const v = role ? roleVotes.get(role) : null;
-    if (!v || s._gConf === 'semantic' || s._gConf === 'acoustic_strong') return;
+    if (!v || s._gConf === 'semantic' || s._gConf === 'stt_acoustic_strong' || s._gConf === 'acoustic_strong') return;
     if (v.m >= v.f + 2 && s.g !== 'm') {
       s.g = 'm';
       s._gConf = 'role_voted';
@@ -2964,7 +3041,7 @@ function resolveSegmentGenders(segments) {
     const cur = segments[i];
     const next = segments[i + 1];
 
-    if (prev.g === next.g && cur.g !== prev.g && cur._gConf !== 'semantic' && cur._gConf !== 'acoustic_strong' && cur._gConf !== 'ai_acoustic') {
+    if (prev.g === next.g && cur.g !== prev.g && cur._gConf !== 'semantic' && cur._gConf !== 'stt_acoustic_strong' && cur._gConf !== 'acoustic_strong' && cur._gConf !== 'ai_acoustic' && cur._gConf !== 'speaker_voted' && cur._gConf !== 'role_voted') {
       const dur = (cur.e || cur.t) - cur.t;
       const isQaTurn = /[?？]$/.test((prev.text || '').trim()) || /[?？]$/.test((cur.text || '').trim());
       if (dur < 1.6 && !isQaTurn) {
@@ -3012,7 +3089,7 @@ async function translateNisay() {
     '2. Addressing wife (老婆, 娘子, 爱妻) -> "m"; Addressing husband (老公, 夫君, 相公) -> "f".\n' +
     '3. Titles like 少爷, 公子, 王爷, 陛下, 将军, 大人, 大哥, 兄弟, 老板, 先生, 师父, 爸, 爹, បង are VERY OFTEN spoken by MEN (guards, assistants, brothers, friends, sons) — NEVER assume female unless scene context or vocal pitch clearly shows a woman.\n' +
     '4. Self-identity: 朕, 本王, 本少爷, 老子, 微臣, 为夫, 我娶你 -> "m"; 臣妾, 本宫, 小女子, 奴婢, 老娘, 我怀孕了, 我嫁给你 -> "f".\n' +
-    '5. Use vocal pitch hint "v": "strong_female_*" / "strong_male_*" is verified clean solo voice; "likely_*" is probable voice; "uncertain_bgm_mix" / "unknown" means background music/noise — rely on storyline context!\n' +
+    '5. CRITICAL VOICE LOCK: In hint "v", "verified_female_acoustic_v2" / "strong_female_*" means real audio vocal-tract analysis heard a WOMAN ("g":"f"); "verified_male_acoustic_v2" / "strong_male_*" means real audio heard a MAN ("g":"m") — NEVER flip verified acoustic gender unless unambiguous 1st-person dialogue clearly proves otherwise. Use "uncertain_bgm_mix" / "unknown" to decide from storyline context!\n' +
     'Return ONLY a valid JSON array matching "translate_lines" indices: [{"i":0,"c":"role","g":"m"|"f","km":"..."}]';
 
   const dramaDubContext = 'CHINESE DRAMA DUBBING: Translate 100% into natural spoken Khmer with zero Chinese characters remaining. Prefix EVERY line with [ប្រុស] for male or [ស្រី] for female.';
@@ -3031,12 +3108,13 @@ async function translateNisay() {
     if (roleTag) {
       segs[segIdx]._role = String(roleTag).trim().toLowerCase().slice(0, 32);
     }
+    const hasStrongStt = (segs[segIdx]._sttGender === 'f' || segs[segIdx]._sttGender === 'm') && (Number(segs[segIdx]._sttConf) || 0) >= 0.70;
     if (semanticGender) {
       segs[segIdx].g = semanticGender;
       segs[segIdx]._aiGender = semanticGender;
     } else if (aiG) {
-      segs[segIdx].g = aiG;
       segs[segIdx]._aiGender = aiG;
+      if (!hasStrongStt) segs[segIdx].g = aiG;
     }
     if (finalText) segs[segIdx].km = finalText;
     segs[segIdx].speaker = segs[segIdx].g === 'f' ? 'S1 (♀ តួស្រី)' : 'S0 (♂ តួប្រុស)';
@@ -3115,7 +3193,14 @@ async function translateNisay() {
               target_lang: 'km',
               model: rt.model,
               category: category,
-              context: dramaDubContext
+              context: dramaDubContext,
+              speakers: ids.map(segId => {
+                const seg = segs[segId];
+                const gStr = (seg._sttGender || seg.g) === 'f' ? 'female' : ((seg._sttGender || seg.g) === 'm' ? 'male' : '');
+                return gStr
+                  ? { speaker: seg._rawSpeaker || (gStr === 'female' ? 'S1' : 'S0'), gender: gStr }
+                  : { speaker: seg._rawSpeaker || 'S0' };
+              })
             };
 
         const resp = await fetch(rt.url, {
