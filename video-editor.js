@@ -35,12 +35,12 @@
       anim: 'slide',
       scheduleMode: 'repeat',
       repeatStart: 3,
-      repeatEvery: 30,
-      repeatDur: 6,
+      repeatEvery: 35,
+      repeatDur: 12,
       repeatCount: 0,
       slots: [
-        { start: 3, dur: 6 },
-        { start: 33, dur: 6 }
+        { start: 3, dur: 12 },
+        { start: 38, dur: 12 }
       ],
       poster: createDefaultPosterConfig()
     };
@@ -209,8 +209,16 @@
       state.sponsor.items = state.sponsor.items.map((it, i) => {
         const merged = Object.assign(createDefaultSponsorItem(i + 1), it);
         merged.poster = Object.assign(createDefaultPosterConfig(), (it && it.poster) || {});
+        if (!parsed.sponsorDurV2) {
+          if (merged.repeatDur === 6) merged.repeatDur = 12;
+          if (merged.repeatEvery === 30) merged.repeatEvery = 35;
+          if (Array.isArray(merged.slots)) {
+            merged.slots = merged.slots.map((sl) => (sl && sl.dur === 6) ? { ...sl, dur: 12 } : sl);
+          }
+        }
         return merged;
       });
+      state.sponsorDurV2 = true;
       if (state.logo.dataUrl) loadImageAsset(state.logo.dataUrl);
       state.sponsor.items.forEach((it) => {
         if (it.dataUrl) loadImageAsset(it.dataUrl);
@@ -226,8 +234,8 @@
     const maxHorizon = Number.isFinite(videoDur) && videoDur > 1 ? videoDur : 300;
     if (item.scheduleMode === 'repeat') {
       const first = Math.max(0, Number(item.repeatStart) || 0);
-      const every = Math.max(2, Number(item.repeatEvery) || 30);
-      const showDur = Math.max(1, Number(item.repeatDur) || 6);
+      const every = Math.max(2, Number(item.repeatEvery) || 35);
+      const showDur = Math.max(1, Number(item.repeatDur) || 12);
       const cap = Number(item.repeatCount) > 0 ? Math.min(200, Math.floor(item.repeatCount)) : 200;
       const out = [];
       let t = first;
@@ -2079,6 +2087,10 @@
                 <input type="number" id="veSpRepCount" min="0" max="200" step="1" value="${it.repeatCount}" />
               </div>
             </div>
+            <div class="ve-btn-row" style="margin-top:8px;">
+              <span style="font-size:11px;color:var(--mute);align-self:center;">រយៈពេលរហ័ស៖</span>
+              ${[8, 12, 15, 20, 30].map((sec) => `<button type="button" class="ve-mini-btn ${Number(it.repeatDur) === sec ? 'on' : ''}" data-rep-dur="${sec}">${sec} វិនាទី</button>`).join('')}
+            </div>
           ` : `
             <div class="ve-btn-row" style="margin-bottom:8px;">
               <button type="button" class="ve-mini-btn primary" id="veSpAddSlot">+ បន្ថែមម៉ោងបង្ហាញ</button>
@@ -2285,20 +2297,27 @@
       bindRep('veSpRepEvery', 'repeatEvery', 2);
       bindRep('veSpRepDur', 'repeatDur', 1);
       bindRep('veSpRepCount', 'repeatCount', 0);
+      body.querySelectorAll('[data-rep-dur]').forEach((el) => {
+        el.onclick = () => {
+          it.repeatDur = Number(el.dataset.repDur);
+          sp.enabled = true;
+          applyAndPersist(true);
+        };
+      });
     } else {
       $id('veSpAddSlot').onclick = () => {
         const last = it.slots[it.slots.length - 1];
-        const nextStart = last ? (Number(last.start) + 30) : 5;
-        it.slots.push({ start: nextStart, dur: last ? last.dur : 6 });
+        const nextStart = last ? (Number(last.start) + 35) : 5;
+        it.slots.push({ start: nextStart, dur: last ? last.dur : 12 });
         sp.enabled = true;
         applyAndPersist(true);
       };
       $id('veSpPreset3').onclick = () => {
         const d = getVideoDurationEstimate();
         it.slots = [
-          { start: Math.min(3, Math.round(d * 0.05)), dur: 6 },
-          { start: Math.max(10, Math.round(d * 0.48)), dur: 6 },
-          { start: Math.max(18, Math.round(d - 8)), dur: 6 }
+          { start: Math.min(3, Math.round(d * 0.05)), dur: 12 },
+          { start: Math.max(15, Math.round(d * 0.45)), dur: 12 },
+          { start: Math.max(25, Math.round(d - 14)), dur: 12 }
         ];
         sp.enabled = true;
         applyAndPersist(true);
